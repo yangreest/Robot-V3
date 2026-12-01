@@ -103,6 +103,7 @@ class DetectMainActivity : AppCompatActivity(),
     private val rcMonitor = RCInputMonitor()
     private var hasRcSample = false
     private var lastRcManualMode: Boolean? = null
+    private var lastRcRelayOn: Boolean? = null
     private var rcAutoWalkEnabled = false
     private var horizontalAction: Int? = null
     private var horizontalSpeed = WHSDControlBoardProtocol.SPEED_MID
@@ -529,6 +530,7 @@ class DetectMainActivity : AppCompatActivity(),
                     hasRcSample = false
                     rcAutoWalkEnabled = false
                     horizontalAction = null
+                    lastRcRelayOn = null
                     runOnUiThread {
                         drawerController.setSysInfo("已断开", null)
                         showToast("遥控器已断开")
@@ -683,7 +685,7 @@ class DetectMainActivity : AppCompatActivity(),
 
     /**
      * 将 RC 通道值转换为动作。
-     * 左摇杆/G-S 拨杆/拨轮为模拟量，按电平解析（横移方向、手动自动模式、速度）；
+     * 左摇杆/G-S 拨杆/拨轮/定位键为模拟量，按电平解析（横移方向、手动自动模式、速度、继电器开关）；
      * 其余按键（L1/L2/R1/相机/测量/急停）为翻转量，每按一次在 1050↔1950 间切换，
      * 只要通道值发生变化（1050→1950 或 1950→1050 均算）即触发一次对应动作。
      */
@@ -694,6 +696,7 @@ class DetectMainActivity : AppCompatActivity(),
         // 首次连接只采集状态并下发横移停止，避免连接瞬间误触发按键动作
         if (firstSample) {
             lastRcManualMode = parseRcManualMode(rcChannelValue(channels, RCInputMonitor.CH_MODE_SWITCH))
+            lastRcRelayOn = parseRcRelayOn(rcChannelValue(channels, RCInputMonitor.CH_LOCATE))
             horizontalSpeed = parseRcSpeed(rcChannelValue(channels, RCInputMonitor.CH_WHEEL))
             updateHorizontalMotor(WHSDControlBoardProtocol.MOTOR_ACTION_STOP)
             return
@@ -704,6 +707,16 @@ class DetectMainActivity : AppCompatActivity(),
         if (manualMode != null && manualMode != lastRcManualMode) {
             lastRcManualMode = manualMode
             applyDetectionMode(manualMode, fromRc = true)
+        }
+
+        // 定位键：继电器开关（电平）高位开 / 低位关，中位保持
+        val relayOn = parseRcRelayOn(rcChannelValue(channels, RCInputMonitor.CH_LOCATE))
+        if (relayOn != null && relayOn != lastRcRelayOn) {
+            // 发送成功才缓存状态，失败时后续通道变化还会重新尝试发送
+            if (robotLink.send(WHSDControlBoardProtocol.setRelay(relayOn))) {
+                lastRcRelayOn = relayOn
+                showToast(if (relayOn) "继电器已打开" else "继电器已关闭")
+            }
         }
 
         // 拨轮：横移电机速度档（电平）
@@ -739,6 +752,7 @@ class DetectMainActivity : AppCompatActivity(),
         channels.getOrElse(channel) {
             if (channel == RCInputMonitor.CH_LEFT_STICK_X ||
                 channel == RCInputMonitor.CH_MODE_SWITCH ||
+                channel == RCInputMonitor.CH_LOCATE ||
                 channel == RCInputMonitor.CH_WHEEL
             ) RC_PWM_CENTER else 0
         }
@@ -748,6 +762,14 @@ class DetectMainActivity : AppCompatActivity(),
         value == 0 || value == 1 -> value == 0
         value < RC_PWM_CENTER - 200 -> true
         value > RC_PWM_CENTER + 200 -> false
+        else -> null
+    }
+
+    /** 定位键继电器：高位=开，低位=关，中位保持当前状态 */
+    private fun parseRcRelayOn(value: Int): Boolean? = when {
+        value == 0 || value == 1 -> value == 1
+        value > RC_PWM_CENTER + 200 -> true
+        value < RC_PWM_CENTER - 200 -> false
         else -> null
     }
 

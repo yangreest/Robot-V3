@@ -71,6 +71,7 @@ class RCInputMonitor {
         // 与 CHANNEL_NAMES 下标一致（通道号 - 1）
         const val CH_LEFT_STICK_X = 2
         const val CH_MODE_SWITCH = 4
+        const val CH_LOCATE = 5
         const val CH_L2 = 6
         const val CH_CAMERA = 7
         const val CH_L1 = 10
