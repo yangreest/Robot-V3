@@ -1,9 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 抽屉页2：参数配置（对应 HTML #pParam） -->
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- 抽屉页2：参数配置（对应 HTML #pParam），底部保存按钮固定不随内容滚动 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:scrollbars="none">
+    android:orientation="vertical">
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:scrollbars="none">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -12,7 +18,7 @@
         android:paddingStart="18dp"
         android:paddingTop="18dp"
         android:paddingEnd="18dp"
-        android:paddingBottom="30dp">
+        android:paddingBottom="12dp">
 
         <TextView
             android:layout_width="wrap_content"
@@ -583,19 +589,31 @@
             android:progressDrawable="@drawable/progress_ota"
             android:visibility="gone" />
 
-        <!-- 保存参数 -->
-        <TextView
-            android:id="@+id/btnSaveParam"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:background="@drawable/bg_btn_act_primary"
-            android:gravity="center"
-            android:paddingTop="11dp"
-            android:paddingBottom="11dp"
-            android:text="保存参数"
-            android:textColor="@color/dt_primary_dark"
-            android:textSize="14sp"
-            android:textStyle="bold" />
     </LinearLayout>
-</ScrollView>
+    </ScrollView>
+
+    <!-- 固定底部保存按钮：不随内容滚动 -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:layout_marginStart="18dp"
+        android:layout_marginEnd="18dp"
+        android:background="#24FFFFFF" />
+
+    <TextView
+        android:id="@+id/btnSaveParam"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="18dp"
+        android:layout_marginTop="12dp"
+        android:layout_marginEnd="18dp"
+        android:layout_marginBottom="18dp"
+        android:background="@drawable/bg_btn_act_primary"
+        android:gravity="center"
+        android:paddingTop="11dp"
+        android:paddingBottom="11dp"
+        android:text="保存参数"
+        android:textColor="@color/dt_primary_dark"
+        android:textSize="14sp"
+        android:textStyle="bold" />
+</LinearLayout>
