@@ -77,10 +77,8 @@ class DetectMainActivity : AppCompatActivity(),
         private const val HORIZONTAL_MOTOR_ENABLE = 0x01
         private const val SERVO_MOTOR_ENABLE = 0x01
 
-        // 协议只规定 0~180°，以下为机械位置标定值，真机调试时按实际限位调整
-        private const val SERVO_ANGLE_INNER = 90
-        private const val SERVO_ANGLE_OUTER = 180
-        private const val SERVO_ANGLE_RESET = 0
+        // 拨轮按住期间连续调速的步进间隔 ms
+        private const val SPEED_STEP_INTERVAL_MS = 500L
 
         private const val MEDIA_DIRECTORY = "InsulatorRobot"
         private const val ACTION_CAPTURE = 1
@@ -106,7 +104,22 @@ class DetectMainActivity : AppCompatActivity(),
     private var lastRcRelayOn: Boolean? = null
     private var rcAutoWalkEnabled = false
     private var horizontalAction: Int? = null
-    private var horizontalSpeed = WHSDControlBoardProtocol.SPEED_MID
+    private var motorSpeed = WHSDControlBoardProtocol.SPEED_MID
+
+    /** 上一次运动的电机指令（组/使能/动作），拨轮调速时按新速度重发；-1 表示尚无运动 */
+    private var lastMotorGroup = -1
+    private var lastMotorEnable = 0
+    private var lastMotorAction = 0
+
+    /** 拨轮当前方向：+1 高位加速 / -1 低位减速 / 0 中位，按住期间连续步进 */
+    private var wheelDirection = 0
+    private val speedStepRunnable = object : Runnable {
+        override fun run() {
+            if (wheelDirection == 0) return
+            adjustMotorSpeed(wheelDirection)
+            handler.postDelayed(this, SPEED_STEP_INTERVAL_MS)
+        }
+    }
 
     /* ==================== 视频 / 媒体保存 ==================== */
     private var rtspPlayer: EasyPlayerClient? = null
@@ -324,6 +337,8 @@ class DetectMainActivity : AppCompatActivity(),
     override fun onPause() {
         // 进入后台、调试页或系统权限弹窗时先停止检测和机器人动作
         hasRcSample = false
+        wheelDirection = 0
+        handler.removeCallbacks(speedStepRunnable)
         stopDetectionAndRobot()
         super.onPause()
     }
@@ -531,6 +546,8 @@ class DetectMainActivity : AppCompatActivity(),
                     rcAutoWalkEnabled = false
                     horizontalAction = null
                     lastRcRelayOn = null
+                    wheelDirection = 0
+                    handler.removeCallbacks(speedStepRunnable)
                     runOnUiThread {
                         drawerController.setSysInfo("已断开", null)
                         showToast("遥控器已断开")
@@ -685,7 +702,7 @@ class DetectMainActivity : AppCompatActivity(),
 
     /**
      * 将 RC 通道值转换为动作。
-     * 左摇杆/G-S 拨杆/拨轮/定位键为模拟量，按电平解析（横移方向、手动自动模式、速度、继电器开关）；
+     * 左摇杆/G-S 拨杆/拨轮/定位键为模拟量，按电平解析（横移方向、手动自动模式、电机调速、继电器开关）；
      * 其余按键（L1/L2/R1/相机/测量/急停）为翻转量，每按一次在 1050↔1950 间切换，
      * 只要通道值发生变化（1050→1950 或 1950→1050 均算）即触发一次对应动作。
      */
@@ -697,7 +714,8 @@ class DetectMainActivity : AppCompatActivity(),
         if (firstSample) {
             lastRcManualMode = parseRcManualMode(rcChannelValue(channels, RCInputMonitor.CH_MODE_SWITCH))
             lastRcRelayOn = parseRcRelayOn(rcChannelValue(channels, RCInputMonitor.CH_LOCATE))
-            horizontalSpeed = parseRcSpeed(rcChannelValue(channels, RCInputMonitor.CH_WHEEL))
+            // 首帧只记录拨轮方向不调速，避免连接瞬间拨轮恰好偏置时误改速度
+            wheelDirection = parseWheelDirection(rcChannelValue(channels, RCInputMonitor.CH_WHEEL))
             updateHorizontalMotor(WHSDControlBoardProtocol.MOTOR_ACTION_STOP)
             return
         }
@@ -719,11 +737,15 @@ class DetectMainActivity : AppCompatActivity(),
             }
         }
 
-        // 拨轮：横移电机速度档（电平）
-        val speed = parseRcSpeed(rcChannelValue(channels, RCInputMonitor.CH_WHEEL))
-        if (speed != horizontalSpeed) {
-            horizontalSpeed = speed
-            horizontalAction?.let { updateHorizontalMotor(it, force = true) }
+        // 拨轮：上一次运动电机的速度增减（高位+1 低位-1，按住连续调节，回中停止）
+        val wheelDir = parseWheelDirection(rcChannelValue(channels, RCInputMonitor.CH_WHEEL))
+        if (wheelDir != wheelDirection) {
+            wheelDirection = wheelDir
+            handler.removeCallbacks(speedStepRunnable)
+            if (wheelDir != 0) {
+                adjustMotorSpeed(wheelDir)
+                handler.postDelayed(speedStepRunnable, SPEED_STEP_INTERVAL_MS)
+            }
         }
 
         // 左摇杆：横移电机左/右/回中停止（电平）
@@ -741,9 +763,9 @@ class DetectMainActivity : AppCompatActivity(),
 
         // 翻转按键：通道值变化即触发一次（急停优先全停）
         if (RCInputMonitor.CH_ESTOP in changed) emergencyStopAll()
-        if (RCInputMonitor.CH_L1 in changed) moveServo(SERVO_ANGLE_INNER, "内测")
-        if (RCInputMonitor.CH_L2 in changed) moveServo(SERVO_ANGLE_OUTER, "外侧")
-        if (RCInputMonitor.CH_R1 in changed) moveServo(SERVO_ANGLE_RESET, "复位")
+        if (RCInputMonitor.CH_L1 in changed) moveServo(config.servoInner, "内测")
+        if (RCInputMonitor.CH_L2 in changed) moveServo(config.servoOuter, "外侧")
+        if (RCInputMonitor.CH_R1 in changed) moveServo(config.servoReset, "复位")
         if (RCInputMonitor.CH_CAMERA in changed) takePicture()
         if (RCInputMonitor.CH_MEASURE in changed) triggerMeasurement()
     }
@@ -781,17 +803,36 @@ class DetectMainActivity : AppCompatActivity(),
         else -> 0
     }
 
-    private fun parseRcSpeed(value: Int): Int = when {
-        value == 0 -> WHSDControlBoardProtocol.SPEED_LOW
-        value == 1 -> WHSDControlBoardProtocol.SPEED_HIGH
-        value <= 1333 -> WHSDControlBoardProtocol.SPEED_LOW
-        value >= 1667 -> WHSDControlBoardProtocol.SPEED_HIGH
-        else -> WHSDControlBoardProtocol.SPEED_MID
+    /** 拨轮方向：高位=+1 加速，低位=-1 减速，中位=0 保持（兼容 0/1 数字量） */
+    private fun parseWheelDirection(value: Int): Int = when {
+        value == 0 || value == 1 -> value * 2 - 1
+        value > RC_PWM_CENTER + 200 -> 1
+        value < RC_PWM_CENTER - 200 -> -1
+        else -> 0
+    }
+
+    /** 拨轮调速：速度档±1（协议仅 0低/1中/2高）并按新速度重发上一次运动的电机 */
+    private fun adjustMotorSpeed(delta: Int) {
+        val newSpeed = (motorSpeed + delta)
+            .coerceIn(WHSDControlBoardProtocol.SPEED_LOW, WHSDControlBoardProtocol.SPEED_HIGH)
+        if (newSpeed == motorSpeed) return
+        motorSpeed = newSpeed
+        if (lastMotorGroup >= 0) {
+            robotLink.send(WHSDControlBoardProtocol.motorRun(
+                lastMotorGroup, lastMotorEnable, lastMotorAction, newSpeed
+            ))
+        }
+        val name = when (newSpeed) {
+            WHSDControlBoardProtocol.SPEED_LOW -> "低速"
+            WHSDControlBoardProtocol.SPEED_HIGH -> "高速"
+            else -> "中速"
+        }
+        showToast("电机速度：$name")
     }
 
     private fun updateHorizontalMotor(action: Int, force: Boolean = false) {
         if (horizontalAction == action && !force) return
-        val speed = if (action == WHSDControlBoardProtocol.MOTOR_ACTION_STOP) 0 else horizontalSpeed
+        val speed = if (action == WHSDControlBoardProtocol.MOTOR_ACTION_STOP) 0 else motorSpeed
         val sent = robotLink.send(WHSDControlBoardProtocol.motorRun(
             WHSDControlBoardProtocol.MOTOR_GROUP_WALKING,
             HORIZONTAL_MOTOR_ENABLE,
@@ -799,9 +840,18 @@ class DetectMainActivity : AppCompatActivity(),
             speed
         ))
         // 未连接或写入失败时不缓存动作，后续通道变化还会重新尝试发送
-        if (sent) horizontalAction = action
+        if (sent) {
+            horizontalAction = action
+            // 记录上一次运动的电机（停止不算），供拨轮调速按新速度重发
+            if (action != WHSDControlBoardProtocol.MOTOR_ACTION_STOP) {
+                lastMotorGroup = WHSDControlBoardProtocol.MOTOR_GROUP_WALKING
+                lastMotorEnable = HORIZONTAL_MOTOR_ENABLE
+                lastMotorAction = action
+            }
+        }
     }
 
+    /** 舵机按角度定位（0x05 Byte3 为角度而非速度），不参与拨轮调速 */
     private fun moveServo(angle: Int, position: String) {
         robotLink.send(WHSDControlBoardProtocol.motorRun(
             WHSDControlBoardProtocol.MOTOR_GROUP_SERVO,
@@ -841,6 +891,8 @@ class DetectMainActivity : AppCompatActivity(),
         // 与 C++ DeviceBreak / 固件参考编码保持一致
         robotLink.send(WHSDControlBoardProtocol.motorBrakeAll())
         if (stopped) horizontalAction = WHSDControlBoardProtocol.MOTOR_ACTION_STOP
+        // 全停后清除“上一次运动电机”，防止拨轮调速意外重发运动指令
+        lastMotorGroup = -1
         engine.stopRun(false)
     }
 

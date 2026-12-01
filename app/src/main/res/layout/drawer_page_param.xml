@@ -328,6 +328,84 @@
                 android:textSize="14sp" />
         </LinearLayout>
 
+        <!-- 探针内测角度 -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="6dp"
+            android:text="探针内测角度（°，0~180）"
+            android:textColor="@color/dt_txt2"
+            android:textSize="12sp" />
+
+        <EditText
+            android:id="@+id/fServoInner"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="14dp"
+            android:background="@drawable/bg_field_input"
+            android:importantForAutofill="no"
+            android:inputType="number"
+            android:maxLines="1"
+            android:paddingStart="12dp"
+            android:paddingTop="9dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="9dp"
+            android:text="90"
+            android:textColor="@color/white"
+            android:textSize="14sp" />
+
+        <!-- 探针外侧角度 -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="6dp"
+            android:text="探针外侧角度（°，0~180）"
+            android:textColor="@color/dt_txt2"
+            android:textSize="12sp" />
+
+        <EditText
+            android:id="@+id/fServoOuter"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="14dp"
+            android:background="@drawable/bg_field_input"
+            android:importantForAutofill="no"
+            android:inputType="number"
+            android:maxLines="1"
+            android:paddingStart="12dp"
+            android:paddingTop="9dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="9dp"
+            android:text="180"
+            android:textColor="@color/white"
+            android:textSize="14sp" />
+
+        <!-- 探针复位角度 -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="6dp"
+            android:text="探针复位角度（°，0~180）"
+            android:textColor="@color/dt_txt2"
+            android:textSize="12sp" />
+
+        <EditText
+            android:id="@+id/fServoReset"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="14dp"
+            android:background="@drawable/bg_field_input"
+            android:importantForAutofill="no"
+            android:inputType="number"
+            android:maxLines="1"
+            android:paddingStart="12dp"
+            android:paddingTop="9dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="9dp"
+            android:text="0"
+            android:textColor="@color/white"
+            android:textSize="14sp" />
+
         <!-- 通信与固件升级 -->
         <View
             android:layout_width="match_parent"

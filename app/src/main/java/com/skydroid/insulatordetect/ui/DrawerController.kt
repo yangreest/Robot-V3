@@ -269,9 +269,19 @@ class DrawerController(
         cfg.motor = pageParam.findViewById<SeekBar>(R.id.fMotor).progress * 5 + 20
         cfg.ext = pageParam.findViewById<SeekBar>(R.id.fExt).progress + 5
         cfg.ret = pageParam.findViewById<SeekBar>(R.id.fRet).progress + 5
+        // 探针位置角度：非法/空输入保留原值，有效值限幅 0~180（协议规定）
+        cfg.servoInner = pageParam.findViewById<EditText>(R.id.fServoInner).text.toString()
+            .toIntOrNull()?.coerceIn(0, 180) ?: cfg.servoInner
+        cfg.servoOuter = pageParam.findViewById<EditText>(R.id.fServoOuter).text.toString()
+            .toIntOrNull()?.coerceIn(0, 180) ?: cfg.servoOuter
+        cfg.servoReset = pageParam.findViewById<EditText>(R.id.fServoReset).text.toString()
+            .toIntOrNull()?.coerceIn(0, 180) ?: cfg.servoReset
         callback.onConfigSaved(cfg, false)
         close()
-        callback.showToast("参数已下发：电机 ${cfg.motor}mm/s · 探针 伸${cfg.ext}/复${cfg.ret} mm/s")
+        callback.showToast(
+            "参数已下发：电机 ${cfg.motor}mm/s · 探针 伸${cfg.ext}/复${cfg.ret} mm/s · " +
+                    "角度 内${cfg.servoInner}/外${cfg.servoOuter}/复${cfg.servoReset}°"
+        )
     }
 
     /** 机器人 IP 应用（格式校验 + 重连提示） */
@@ -421,6 +431,9 @@ class DrawerController(
         val fRet = pageParam.findViewById<SeekBar>(R.id.fRet)
         fRet.progress = (cfg.ret - 5).coerceIn(0, 95)
         pageParam.findViewById<TextView>(R.id.fRetV).text = "${cfg.ret} mm/s"
+        pageParam.findViewById<EditText>(R.id.fServoInner).setText(cfg.servoInner.toString())
+        pageParam.findViewById<EditText>(R.id.fServoOuter).setText(cfg.servoOuter.toString())
+        pageParam.findViewById<EditText>(R.id.fServoReset).setText(cfg.servoReset.toString())
         pageParam.findViewById<EditText>(R.id.fRbtIp).setText(cfg.rbtIp)
         pageParam.findViewById<EditText>(R.id.fCamUrl).setText(cfg.rtspUrl())
 
