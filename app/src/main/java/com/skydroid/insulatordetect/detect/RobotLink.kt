@@ -39,7 +39,9 @@ class RobotLink {
 
     /** 控制模块协议：统一组帧、粘包/半包解析与心跳应答 */
     private val protocol = WHSDControlBoardProtocol().apply {
-        setSender { data -> send(data); Unit }
+        // 必须显式限定 this@RobotLink：apply 块内 this 是协议对象，
+        // 裸写 send 会解析到 protocol.send 自身，造成心跳线程无限递归 StackOverflowError
+        setSender { data -> this@RobotLink.send(data); Unit }
     }
 
     /** 机器人电量（真实协议接入前为演示值，检测运行时由界面缓慢扣减） */

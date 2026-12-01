@@ -1,5 +1,6 @@
 package com.skydroid.insulatordetect.rc
 
+import android.util.Log
 import com.skydroid.rcsdk.RCSDKManager
 import com.skydroid.insulatordetect.ReadRCButtonHelper
 
@@ -41,6 +42,10 @@ class RCInputMonitor {
         }
         lastValues = values.copyOf()
         if (changed.isNotEmpty()) {
+            // 诊断日志：打印本次变化通道的“旧值→新值”，用于核对真机通道映射与按键数值语义
+            Log.d(TAG, "通道变化 " + changed.joinToString { i ->
+                "CH${i + 1}(${channelName(i)}):${last?.getOrNull(i)}->${values[i]}"
+            })
             listener?.onChannels(values, changed)
         }
     }
@@ -53,6 +58,8 @@ class RCInputMonitor {
     }
 
     companion object {
+        private const val TAG = "RCInputMonitor"
+
         /** 遥控器通道名称映射（下标 = 通道号-1），与主界面动作映射共用 */
         val CHANNEL_NAMES = arrayOf(
             "右摇杆↔", "右摇杆↕", "左摇杆↔", "左摇杆↕",

@@ -102,7 +102,6 @@ class DetectMainActivity : AppCompatActivity(),
     /* ==================== SDK / RC 控制状态 ==================== */
     private val rcMonitor = RCInputMonitor()
     private var hasRcSample = false
-    private var rcButtonStates = BooleanArray(RCInputMonitor.CHANNEL_NAMES.size)
     private var lastRcManualMode: Boolean? = null
     private var rcAutoWalkEnabled = false
     private var horizontalAction: Int? = null
@@ -130,11 +129,29 @@ class DetectMainActivity : AppCompatActivity(),
         }
     }
 
-    /** 播放事件回调（code：1连接中 3已连接 4失败 6断流 7重连中 9超时 10退出；900分辨率 902首帧） */
+    /**
+     * 播放事件回调：录像开始/结束以 resultCode 为事件码（7 开始 / 8 结束，bundle 无 "code"）；
+     * 播放事件 resultCode=0，事件码在 bundle 的 "code" 中
+     * （1连接中 3已连接 4失败 6断流 7重连中 9超时 10退出；900分辨率 902首帧）。
+     */
     private val playerReceiver = object : ResultReceiver(Handler(Looper.getMainLooper())) {
         override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
-            val code = resultData?.getInt("code") ?: resultCode
-            val msg = resultData?.getString("msg") ?: ""
+            // 录像结束必须按 resultCode 判别：bundle 无 "code" 时 getInt 缺省返回 0 会丢失事件；
+            // 也不能按 bundle code==8 判别，播放事件 info=8（无数据）会误停新录像
+            if (resultCode == EasyPlayerClient.RESULT_RECORD_END) {
+                val endedPath = resultData?.getString("recordPath")
+                if (endedPath.isNullOrEmpty() || endedPath == recordingFile?.absolutePath) {
+                    finishRecording(true)
+                }
+                return
+            }
+            // 无 bundle 的事件（RESULT_EVENT、录像开始）仅记日志，不当作连接失败处理
+            if (resultData == null) {
+                Log.d(TAG, "播放事件 resultCode=$resultCode")
+                return
+            }
+            val code = resultData.getInt("code")
+            val msg = resultData.getString("msg") ?: ""
             when (code) {
                 3 -> Log.i(TAG, "摄像头流已连接: $msg")
                 4, 6, 9, 10 -> {
@@ -144,12 +161,6 @@ class DetectMainActivity : AppCompatActivity(),
                 902 -> {
                     rtspFrameReady = true
                     Log.i(TAG, "视频首帧: $msg")
-                }
-                EasyPlayerClient.RESULT_RECORD_END -> {
-                    val endedPath = resultData?.getString("recordPath")
-                    if (endedPath.isNullOrEmpty() || endedPath == recordingFile?.absolutePath) {
-                        finishRecording(true)
-                    }
                 }
                 else -> Log.d(TAG, "播放事件 code=$code: $msg")
             }
@@ -666,27 +677,21 @@ class DetectMainActivity : AppCompatActivity(),
                     handler.postDelayed({ chip.isActivated = false }, 700)
                 }
             }
-            handleRcControls(channels)
+            handleRcControls(channels, changed)
         }
     }
 
-    /** 将 RC 通道值转换为动作；数字量 0/1 与 PWM 1000/1500/2000 均兼容 */
-    private fun handleRcControls(channels: IntArray) {
-        val pressed = BooleanArray(rcButtonStates.size) { index ->
-            isRcButtonPressed(rcChannelValue(channels, index))
-        }
-        val wasPressed = rcButtonStates
+    /**
+     * 将 RC 通道值转换为动作。
+     * 左摇杆/G-S 拨杆/拨轮为模拟量，按电平解析（横移方向、手动自动模式、速度）；
+     * 其余按键（L1/L2/R1/相机/测量/急停）为翻转量，每按一次在 1050↔1950 间切换，
+     * 只要通道值发生变化（1050→1950 或 1950→1050 均算）即触发一次对应动作。
+     */
+    private fun handleRcControls(channels: IntArray, changed: Set<Int>) {
         val firstSample = !hasRcSample
-        rcButtonStates = pressed
         hasRcSample = true
 
-        // 急停按住期间屏蔽其他动作；首次采集到急停按下时也立即执行全停
-        if (pressed[RCInputMonitor.CH_ESTOP]) {
-            if (firstSample || !wasPressed[RCInputMonitor.CH_ESTOP]) emergencyStopAll()
-            return
-        }
-
-        // 首次连接只采集状态并下发横移停止，避免连接瞬间执行拍照、测量或舵机动作
+        // 首次连接只采集状态并下发横移停止，避免连接瞬间误触发按键动作
         if (firstSample) {
             lastRcManualMode = parseRcManualMode(rcChannelValue(channels, RCInputMonitor.CH_MODE_SWITCH))
             horizontalSpeed = parseRcSpeed(rcChannelValue(channels, RCInputMonitor.CH_WHEEL))
@@ -694,24 +699,21 @@ class DetectMainActivity : AppCompatActivity(),
             return
         }
 
-        if (wasPressed[RCInputMonitor.CH_ESTOP]) {
-            // 急停释放后不自动恢复自动行走，必须重新切换模式或推动摇杆
-            horizontalAction = null
-            showToast("急停已释放，等待新的动作指令")
-        }
-
+        // G-S 拨杆：低档手动 / 高档自动（电平）
         val manualMode = parseRcManualMode(rcChannelValue(channels, RCInputMonitor.CH_MODE_SWITCH))
         if (manualMode != null && manualMode != lastRcManualMode) {
             lastRcManualMode = manualMode
             applyDetectionMode(manualMode, fromRc = true)
         }
 
+        // 拨轮：横移电机速度档（电平）
         val speed = parseRcSpeed(rcChannelValue(channels, RCInputMonitor.CH_WHEEL))
         if (speed != horizontalSpeed) {
             horizontalSpeed = speed
             horizontalAction?.let { updateHorizontalMotor(it, force = true) }
         }
 
+        // 左摇杆：横移电机左/右/回中停止（电平）
         val direction = parseHorizontalDirection(rcChannelValue(channels, RCInputMonitor.CH_LEFT_STICK_X))
         val action = when {
             direction != 0 -> if (direction > 0) {
@@ -724,21 +726,14 @@ class DetectMainActivity : AppCompatActivity(),
         }
         updateHorizontalMotor(action)
 
-        if (newlyPressed(RCInputMonitor.CH_L1, pressed, wasPressed)) {
-            moveServo(SERVO_ANGLE_INNER, "内测")
-        }
-        if (newlyPressed(RCInputMonitor.CH_L2, pressed, wasPressed)) {
-            moveServo(SERVO_ANGLE_OUTER, "外侧")
-        }
-        if (newlyPressed(RCInputMonitor.CH_R1, pressed, wasPressed)) {
-            moveServo(SERVO_ANGLE_RESET, "复位")
-        }
-        if (newlyPressed(RCInputMonitor.CH_CAMERA, pressed, wasPressed)) takePicture()
-        if (newlyPressed(RCInputMonitor.CH_MEASURE, pressed, wasPressed)) triggerMeasurement()
+        // 翻转按键：通道值变化即触发一次（急停优先全停）
+        if (RCInputMonitor.CH_ESTOP in changed) emergencyStopAll()
+        if (RCInputMonitor.CH_L1 in changed) moveServo(SERVO_ANGLE_INNER, "内测")
+        if (RCInputMonitor.CH_L2 in changed) moveServo(SERVO_ANGLE_OUTER, "外侧")
+        if (RCInputMonitor.CH_R1 in changed) moveServo(SERVO_ANGLE_RESET, "复位")
+        if (RCInputMonitor.CH_CAMERA in changed) takePicture()
+        if (RCInputMonitor.CH_MEASURE in changed) triggerMeasurement()
     }
-
-    private fun newlyPressed(channel: Int, pressed: BooleanArray, wasPressed: BooleanArray): Boolean =
-        channel in pressed.indices && pressed[channel] && !wasPressed[channel]
 
     private fun rcChannelValue(channels: IntArray, channel: Int): Int =
         channels.getOrElse(channel) {
@@ -747,12 +742,6 @@ class DetectMainActivity : AppCompatActivity(),
                 channel == RCInputMonitor.CH_WHEEL
             ) RC_PWM_CENTER else 0
         }
-
-    private fun isRcButtonPressed(value: Int): Boolean = when {
-        value == 0 || value == 1 -> value == 1
-        value in 900..2100 -> value >= 1800
-        else -> false
-    }
 
     /** 低档=手动，高档=自动，中位保持当前模式 */
     private fun parseRcManualMode(value: Int): Boolean? = when {
@@ -779,7 +768,6 @@ class DetectMainActivity : AppCompatActivity(),
     }
 
     private fun updateHorizontalMotor(action: Int, force: Boolean = false) {
-        if (action != WHSDControlBoardProtocol.MOTOR_ACTION_STOP && isRcEstopHeld()) return
         if (horizontalAction == action && !force) return
         val speed = if (action == WHSDControlBoardProtocol.MOTOR_ACTION_STOP) 0 else horizontalSpeed
         val sent = robotLink.send(WHSDControlBoardProtocol.motorRun(
@@ -793,10 +781,6 @@ class DetectMainActivity : AppCompatActivity(),
     }
 
     private fun moveServo(angle: Int, position: String) {
-        if (isRcEstopHeld()) {
-            showToast("急停保持中，舵机指令已屏蔽")
-            return
-        }
         robotLink.send(WHSDControlBoardProtocol.motorRun(
             WHSDControlBoardProtocol.MOTOR_GROUP_SERVO,
             SERVO_MOTOR_ENABLE,
@@ -808,10 +792,6 @@ class DetectMainActivity : AppCompatActivity(),
 
     /** 测量按钮与屏幕开始按钮共用：手动单片测量，自动启停连续检测 */
     private fun triggerMeasurement() {
-        if (isRcEstopHeld()) {
-            showToast("急停保持中，测量指令已屏蔽")
-            return
-        }
         if (engine.running) {
             if (!config.isManual) {
                 engine.stopRun(false)
@@ -823,9 +803,6 @@ class DetectMainActivity : AppCompatActivity(),
         robotLink.send(WHSDControlBoardProtocol.sensorStartDetect(0))
         engine.onMainButton()
     }
-
-    private fun isRcEstopHeld(): Boolean =
-        rcButtonStates.getOrElse(RCInputMonitor.CH_ESTOP) { false }
 
     /** 数传重连、退出页面和急停共用：停止检测、传感器、射线机和全部电机 */
     private fun stopDetectionAndRobot() {
@@ -965,10 +942,6 @@ class DetectMainActivity : AppCompatActivity(),
 
     /** 手动模式停止横移；自动模式启动协议定义的自动行走动作 */
     private fun applyDetectionMode(manual: Boolean, fromRc: Boolean) {
-        if (isRcEstopHeld()) {
-            showToast("急停保持中，模式切换已屏蔽")
-            return
-        }
         if (engine.running) engine.stopRun(false)
         config.mode = if (manual) DetectConfig.MODE_MANUAL else DetectConfig.MODE_AUTO
         configStore.save(config)
