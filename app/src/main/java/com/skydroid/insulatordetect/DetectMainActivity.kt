@@ -42,7 +42,9 @@ import com.skydroid.insulatordetect.detect.ConfigStore
 import com.skydroid.insulatordetect.detect.DetectConfig
 import com.skydroid.insulatordetect.detect.DetectionEngine
 import com.skydroid.insulatordetect.detect.Piece
+import com.skydroid.insulatordetect.detect.RobotDataSource
 import com.skydroid.insulatordetect.detect.RobotLink
+import com.skydroid.insulatordetect.protocol.DeviceHeartBeat
 import com.skydroid.insulatordetect.protocol.WHSDControlBoardProtocol
 import com.skydroid.insulatordetect.rc.RCInputMonitor
 import com.skydroid.insulatordetect.ui.BatteryView
@@ -79,6 +81,14 @@ class DetectMainActivity : AppCompatActivity(),
 
         // 拨轮按住期间连续调速的步进间隔 ms
         private const val SPEED_STEP_INTERVAL_MS = 500L
+
+        // 自动行走参数（0x18，uint16 ms）：激光触发后继续行走 / 超时退出
+        private const val AUTO_WALK_CONTINUE_MS = 1000
+        private const val AUTO_WALK_TIMEOUT_MS = 6000
+        // 上位机侧到位等待超时（略大于固件超时退出，留余量）
+        private const val AUTO_WALK_ARRIVE_TIMEOUT_MS = 8000L
+        // 心跳行走电机状态 7 = 自动行走到位
+        private const val WALK_STATUS_ARRIVED = 7
 
         private const val MEDIA_DIRECTORY = "InsulatorRobot"
         private const val ACTION_CAPTURE = 1
@@ -118,6 +128,64 @@ class DetectMainActivity : AppCompatActivity(),
             if (wheelDirection == 0) return
             adjustMotorSpeed(wheelDirection)
             handler.postDelayed(this, SPEED_STEP_INTERVAL_MS)
+        }
+    }
+
+    /* ==================== 自动行走 / 心跳状态 ==================== */
+    /** 自动行走配置是否已下发（仅存 RAM，断链后重置） */
+    private var autoWalkConfigured = false
+
+    /** 等待自动行走到位后的检测回调（null 表示当前不在行走门控中） */
+    private var autoArrivalPending: (() -> Unit)? = null
+
+    /** 上一次心跳行走电机状态，用于识别“跳变到 7”的到位边沿 */
+    private var lastWalkingStatus = -1
+
+    /** 自动行走超时保护：未收到到位反馈则停止检测 */
+    private val autoWalkTimeout = Runnable {
+        if (autoArrivalPending != null) {
+            autoArrivalPending = null
+            robotLink.send(WHSDControlBoardProtocol.motorRun(
+                WHSDControlBoardProtocol.MOTOR_GROUP_WALKING,
+                HORIZONTAL_MOTOR_ENABLE,
+                WHSDControlBoardProtocol.MOTOR_ACTION_STOP,
+                0
+            ))
+            horizontalAction = WHSDControlBoardProtocol.MOTOR_ACTION_STOP
+            engine.stopRun(false)
+            showToast("自动行走超时未到位，已停止检测")
+        }
+    }
+
+    /** 引擎自动模式运动驱动：0x18 配置 + 0x05 动作4 启动行走，心跳到位后回调检测 */
+    private val motionDriver = object : DetectionEngine.MotionDriver {
+        override fun moveToPiece(index: Int, onArrived: () -> Unit) {
+            if (!robotLink.isConnected) {
+                engine.stopRun(false)
+                showToast("数传未连接，无法自动行走")
+                return
+            }
+            autoArrivalPending = onArrived
+            if (!autoWalkConfigured) {
+                robotLink.send(WHSDControlBoardProtocol.writeAutoWalkConfig(
+                    AUTO_WALK_CONTINUE_MS, AUTO_WALK_TIMEOUT_MS
+                ))
+                autoWalkConfigured = true
+            }
+            val sent = robotLink.send(WHSDControlBoardProtocol.motorRun(
+                WHSDControlBoardProtocol.MOTOR_GROUP_WALKING,
+                HORIZONTAL_MOTOR_ENABLE,
+                WHSDControlBoardProtocol.MOTOR_ACTION_AUTO_WALK,
+                motorSpeed
+            ))
+            if (sent) horizontalAction = WHSDControlBoardProtocol.MOTOR_ACTION_AUTO_WALK
+            handler.removeCallbacks(autoWalkTimeout)
+            handler.postDelayed(autoWalkTimeout, AUTO_WALK_ARRIVE_TIMEOUT_MS)
+        }
+
+        override fun cancel() {
+            autoArrivalPending = null
+            handler.removeCallbacks(autoWalkTimeout)
         }
     }
 
@@ -300,6 +368,10 @@ class DetectMainActivity : AppCompatActivity(),
         config = configStore.load()
         engine = DetectionEngine(config)
         engine.listener = this
+        // 真实数据源：测量帧经数传下发，0x0F X 值由 onZeroValue 回调回填
+        (engine.dataSource as? RobotDataSource)?.sender = { frame -> robotLink.send(frame) }
+        // 自动模式：先自动行走到位再检测
+        engine.motionDriver = motionDriver
 
         bindViews()
         initRecyclerView()
@@ -407,9 +479,9 @@ class DetectMainActivity : AppCompatActivity(),
         flashView = findViewById(R.id.flashView)
         rcStrip = findViewById(R.id.rcStrip)
 
-        // 机器人电量（演示默认值）
+        // 机器人电量：尚未收到心跳时显示占位，收到后由 onHeartBeat 实时更新
         batRobot.percent = robotLink.robotBattery
-        tvBatRobot.text = "${robotLink.robotBattery}%"
+        tvBatRobot.text = "--%"
     }
 
     private fun initRecyclerView() {
@@ -750,16 +822,28 @@ class DetectMainActivity : AppCompatActivity(),
 
         // 左摇杆：横移电机左/右/回中停止（电平）
         val direction = parseHorizontalDirection(rcChannelValue(channels, RCInputMonitor.CH_LEFT_STICK_X))
-        val action = when {
-            direction != 0 -> if (direction > 0) {
-                WHSDControlBoardProtocol.MOTOR_ACTION_FORWARD
-            } else {
-                WHSDControlBoardProtocol.MOTOR_ACTION_BACKWARD
+        if (engine.running && !config.isManual) {
+            // 自动检测运行中：摇杆介入则停止自动流程，回中则交由引擎控制行走
+            if (direction != 0) {
+                engine.stopRun(false)
+                showToast("手动介入，已停止自动检测")
+                updateHorizontalMotor(
+                    if (direction > 0) WHSDControlBoardProtocol.MOTOR_ACTION_FORWARD
+                    else WHSDControlBoardProtocol.MOTOR_ACTION_BACKWARD
+                )
             }
-            config.isManual || !rcAutoWalkEnabled -> WHSDControlBoardProtocol.MOTOR_ACTION_STOP
-            else -> WHSDControlBoardProtocol.MOTOR_ACTION_AUTO_WALK
+        } else {
+            val action = when {
+                direction != 0 -> if (direction > 0) {
+                    WHSDControlBoardProtocol.MOTOR_ACTION_FORWARD
+                } else {
+                    WHSDControlBoardProtocol.MOTOR_ACTION_BACKWARD
+                }
+                config.isManual || !rcAutoWalkEnabled -> WHSDControlBoardProtocol.MOTOR_ACTION_STOP
+                else -> WHSDControlBoardProtocol.MOTOR_ACTION_AUTO_WALK
+            }
+            updateHorizontalMotor(action)
         }
-        updateHorizontalMotor(action)
 
         // 翻转按键：通道值变化即触发一次（急停优先全停）
         if (RCInputMonitor.CH_ESTOP in changed) emergencyStopAll()
@@ -872,7 +956,7 @@ class DetectMainActivity : AppCompatActivity(),
             }
             return
         }
-        robotLink.send(WHSDControlBoardProtocol.sensorStartDetect(0))
+        // 检测开启帧（0x11）由真实数据源在每片 measure 时下发，此处不重复发送
         engine.onMainButton()
     }
 
@@ -914,21 +998,94 @@ class DetectMainActivity : AppCompatActivity(),
             } else {
                 rcAutoWalkEnabled = false
                 horizontalAction = null
+                autoWalkConfigured = false
+                autoArrivalPending = null
+                lastWalkingStatus = -1
+                handler.removeCallbacks(autoWalkTimeout)
                 engine.stopRun(false)
             }
             drawerController.setSysInfo(if (connected) "已连接" else "已断开", null)
         }
     }
 
-    override fun onRobotBattery(percent: Int) {
+    override fun onRobotData(text: String) {
+        Log.d(TAG, "机器人数据: $text")
+    }
+
+    /** 0x00 心跳：电量/固件/电源/射线机状态显示，并识别自动行走到位 */
+    override fun onHeartBeat(hb: DeviceHeartBeat) {
         runOnUiThread {
-            batRobot.percent = percent
-            tvBatRobot.text = "$percent%"
+            // 机器人电量（Byte16）
+            robotLink.updateRobotBattery(hb.battery)
+            batRobot.percent = hb.battery
+            tvBatRobot.text = "${hb.battery}%"
+            // 固件版本 + 链路详情（电源/射线机状态）回填系统信息页
+            val power = if (hb.mainPower == 1) "开" else "关"
+            val xray = when (hb.xRayStatus) {
+                0 -> "空闲"; 1 -> "延时中"; 2 -> "完成"; 3 -> "故障"; else -> "未知"
+            }
+            drawerController.setRobotHeartbeat(
+                hb.firmwareText(),
+                "数传 心跳正常 · 电源$power · 射线机$xray"
+            )
+            // 总电源继电器状态同步（与定位键缓存一致）
+            lastRcRelayOn = hb.mainPower == 1
+            // 自动行走到位识别
+            handleAutoWalkArrival(hb)
         }
     }
 
-    override fun onRobotData(text: String) {
-        Log.d(TAG, "机器人数据: $text")
+    /** 心跳行走电机状态跳变到 7（自动行走到位）时，停止行走并触发检测 */
+    private fun handleAutoWalkArrival(hb: DeviceHeartBeat) {
+        val status = hb.walkingMotors[0].status
+        val prev = lastWalkingStatus
+        lastWalkingStatus = status
+        val pending = autoArrivalPending ?: return
+        if (status == WALK_STATUS_ARRIVED && prev != WALK_STATUS_ARRIVED) {
+            autoArrivalPending = null
+            handler.removeCallbacks(autoWalkTimeout)
+            robotLink.send(WHSDControlBoardProtocol.motorRun(
+                WHSDControlBoardProtocol.MOTOR_GROUP_WALKING,
+                HORIZONTAL_MOTOR_ENABLE,
+                WHSDControlBoardProtocol.MOTOR_ACTION_STOP,
+                0
+            ))
+            horizontalAction = WHSDControlBoardProtocol.MOTOR_ACTION_STOP
+            pending.invoke()
+        }
+    }
+
+    /** 0x0F 绝缘子 X 值：回填真实测量结果 */
+    override fun onZeroValue(megaOhm: Float) {
+        runOnUiThread { engine.onRobotXValue(megaOhm) }
+    }
+
+    /** 0x11 传感器反馈（状态/电量/结果），记录日志供调试 */
+    override fun onSensorData(data: WHSDControlBoardProtocol.SensorData) {
+        Log.d(TAG, "传感器反馈 index=${data.sensorIndex} cmd=${data.cmd} value=${data.value}")
+    }
+
+    /** 0x06 电机故障：告警并停止检测 */
+    override fun onMotorFault(motorType: Int, motorIndex: Int, status: Int) {
+        runOnUiThread {
+            onAlarm("电机故障：类型$motorType 编号$motorIndex 状态$status")
+            if (engine.running) engine.stopRun(false)
+        }
+    }
+
+    /** 0x08 继电器状态反馈：同步定位键缓存 */
+    override fun onRelayState(on: Boolean) {
+        runOnUiThread { lastRcRelayOn = on }
+    }
+
+    /** 0x1A 舵机到位反馈（调试日志） */
+    override fun onServoArrival(fb: WHSDControlBoardProtocol.ServoArrivalFeedback) {
+        Log.d(TAG, "舵机到位 result=${fb.result} target=${fb.targetPos} actual=${fb.actualPos} arrived=${fb.isArrived}")
+    }
+
+    /** 0x18 自动行走配置应答（调试日志） */
+    override fun onAutoWalkAnswer(ans: WHSDControlBoardProtocol.AutoWalkAnswer) {
+        Log.d(TAG, "自动行走配置应答 sub=${ans.subCmd} ok=${ans.isSuccess} continue=${ans.continueWalkMs} timeout=${ans.timeoutExitMs}")
     }
 
     // =========================================================================
@@ -1014,7 +1171,7 @@ class DetectMainActivity : AppCompatActivity(),
         applyDetectionMode(!config.isManual, fromRc = false)
     }
 
-    /** 手动模式停止横移；自动模式启动协议定义的自动行走动作 */
+    /** 手动模式停止横移；自动模式行走由检测流程（引擎运动驱动）控制 */
     private fun applyDetectionMode(manual: Boolean, fromRc: Boolean) {
         if (engine.running) engine.stopRun(false)
         config.mode = if (manual) DetectConfig.MODE_MANUAL else DetectConfig.MODE_AUTO
@@ -1022,12 +1179,10 @@ class DetectMainActivity : AppCompatActivity(),
         lastRcManualMode = manual
         rcAutoWalkEnabled = !manual
         updateModeButton()
-        updateHorizontalMotor(
-            if (manual) WHSDControlBoardProtocol.MOTOR_ACTION_STOP
-            else WHSDControlBoardProtocol.MOTOR_ACTION_AUTO_WALK
-        )
+        // 切换模式先停止横移；自动行走仅在点击“开始检测”后由引擎逐片驱动
+        updateHorizontalMotor(WHSDControlBoardProtocol.MOTOR_ACTION_STOP)
         val source = if (fromRc) "G-S：" else ""
-        showToast(if (manual) "${source}已切换至手动模式" else "${source}已切换至自动模式并启动自动行走")
+        showToast(if (manual) "${source}已切换至手动模式" else "${source}已切换至自动模式，点开始检测启动自动行走")
     }
 
     private fun updateModeButton() {

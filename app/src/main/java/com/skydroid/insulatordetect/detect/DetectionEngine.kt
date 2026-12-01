@@ -2,59 +2,88 @@ package com.skydroid.insulatordetect.detect
 
 import android.os.Handler
 import android.os.Looper
+import com.skydroid.insulatordetect.protocol.WHSDControlBoardProtocol
 import kotlin.math.roundToInt
-import kotlin.random.Random
 
 /**
- * 检测数据源抽象：默认由 [SimulatedSource] 提供模拟阻值（与 HTML 演示逻辑一致）；
- * [RobotLink] 收到机器人真实检测帧后可替换为真实数据源
+ * 检测数据源抽象：由 [RobotDataSource] 发送 0x11 触发检测并等待 0x0F 真实 X 值；
+ * 回调 valueMv 为 null 表示测量超时/失败
  */
 interface DetectDataSource {
     /**
-     * 对指定片发起一次测量，异步回调阻值（MΩ）
+     * 对指定片发起一次测量，异步回调阻值（MΩ），null 表示未取到有效值
      */
-    fun measure(pieceIndex: Int, config: DetectConfig, onResult: (valueMv: Int) -> Unit)
+    fun measure(pieceIndex: Int, config: DetectConfig, onResult: (valueMv: Int?) -> Unit)
+
+    /** 取消在途测量（停止检测/销毁时调用） */
+    fun cancel()
 }
 
 /**
- * 模拟数据源：8% 劣化概率，劣化片阻值 20~(th-20)，合格片阻值 (th+60)~(th+1660)
- * （移植自 HTML detectOnce）
+ * 真实数据源：measure 时经 [sender] 下发 0x11 检测开启，
+ * 收到机器人 0x0F X 值后由界面调用 [onXValue] 完成回调；超时则回调 null。
  */
-class SimulatedSource : DetectDataSource {
+class RobotDataSource : DetectDataSource {
+
+    /** 帧发送出口（绑定 RobotLink.send） */
+    var sender: ((ByteArray) -> Boolean)? = null
 
     private val handler = Handler(Looper.getMainLooper())
-
-    override fun measure(pieceIndex: Int, config: DetectConfig, onResult: (valueMv: Int) -> Unit) {
-        // 与 HTML 一致：800ms 后出值
-        handler.postDelayed({
-            val fail = Random.nextDouble() < 0.08
-            val base = if (fail) {
-                20 + Random.nextDouble() * (config.th - 40)
-            } else {
-                config.th + 60 + Random.nextDouble() * 1600
-            }
-            onResult(base.roundToInt())
-        }, MEASURE_DELAY_MS)
+    private var pending: ((Int?) -> Unit)? = null
+    private val timeout = Runnable {
+        val cb = pending ?: return@Runnable
+        pending = null
+        cb(null)
     }
 
-    fun destroy() {
-        handler.removeCallbacksAndMessages(null)
+    override fun measure(pieceIndex: Int, config: DetectConfig, onResult: (Int?) -> Unit) {
+        pending = onResult
+        val sent = sender?.invoke(WHSDControlBoardProtocol.sensorStartDetect(0)) ?: false
+        if (!sent) {
+            pending = null
+            onResult(null)
+            return
+        }
+        handler.removeCallbacks(timeout)
+        handler.postDelayed(timeout, MEASURE_TIMEOUT_MS)
+    }
+
+    /** 机器人 0x0F 上报的 X 值（MΩ），完成当前在途测量 */
+    fun onXValue(megaOhm: Float) {
+        val cb = pending ?: return
+        pending = null
+        handler.removeCallbacks(timeout)
+        cb(megaOhm.roundToInt())
+    }
+
+    override fun cancel() {
+        pending = null
+        handler.removeCallbacks(timeout)
     }
 
     companion object {
-        const val MEASURE_DELAY_MS = 800L
+        const val MEASURE_TIMEOUT_MS = 8000L
     }
 }
 
 /**
- * 检测状态机（完整移植 HTML 检测逻辑）：
- * auto 模式 1500ms 逐片推进；manual 模式单片测量；劣化判定 value < th；
- * 双联串左右两列按行生成，逐行推进
+ * 检测状态机：auto 模式逐片推进（可由 [MotionDriver] 先自动行走到位再检测）；
+ * manual 模式单片测量；劣化判定 value < th；双联串左右两列按行生成，逐行推进。
+ * 测量值来自机器人真实 0x0F X 值，不再使用模拟数据。
  */
 class DetectionEngine(private var config: DetectConfig) {
 
     /** 状态徽章（对应 HTML setStatus：idle/run/alarm） */
     enum class Status { IDLE, RUN, ALARM }
+
+    /**
+     * 自动模式运动驱动：检测前先把机器人移动到指定片位置，到位后回调 onArrived。
+     * 由界面基于自动行走协议（0x18 配置 + 0x05 动作4 + 心跳到位状态）实现。
+     */
+    interface MotionDriver {
+        fun moveToPiece(index: Int, onArrived: () -> Unit)
+        fun cancel()
+    }
 
     interface Listener {
         /** 片列表重建（resetPieces/renderList） */
@@ -88,7 +117,10 @@ class DetectionEngine(private var config: DetectConfig) {
     }
 
     var listener: Listener? = null
-    var dataSource: DetectDataSource = SimulatedSource()
+    var dataSource: DetectDataSource = RobotDataSource()
+
+    /** 自动模式运动驱动（null 时不做行走门控，直接检测） */
+    var motionDriver: MotionDriver? = null
 
     val pieces = mutableListOf<Piece>()
     val badList = mutableListOf<BadRecord>()
@@ -99,8 +131,7 @@ class DetectionEngine(private var config: DetectConfig) {
         private set
 
     private val handler = Handler(Looper.getMainLooper())
-    private var autoTick: Runnable? = null
-    private var manualReset: Runnable? = null
+    private var autoNext: Runnable? = null
     private var alarmReset: Runnable? = null
     /** 测量代次令牌：每次 detectOnce/stopRun 递增，回调中校验以丢弃过期结果 */
     private var measureGen = 0
@@ -154,22 +185,31 @@ class DetectionEngine(private var config: DetectConfig) {
         running = true
         listener?.onStatusChanged(Status.RUN)
         listener?.onRunStateChanged(true)
-        if (!config.isManual) {
+        if (config.isManual) {
             detectOnce()
-            val tick = object : Runnable {
-                override fun run() {
-                    detectOnce()
-                    handler.postDelayed(this, AUTO_INTERVAL_MS)
-                }
+        } else {
+            autoStep()
+        }
+    }
+
+    /** 自动模式单步：先运动到位（若有驱动）再检测当前片 */
+    private fun autoStep() {
+        if (!running) return
+        if (cur >= pieces.size) {
+            stopRun(true)
+            return
+        }
+        val driver = motionDriver
+        if (driver != null) {
+            driver.moveToPiece(cur) {
+                if (running) detectOnce()
             }
-            autoTick = tick
-            handler.postDelayed(tick, AUTO_INTERVAL_MS)
         } else {
             detectOnce()
         }
     }
 
-    /** 手动模式单片测量（对应 HTML manualOnce：单片完成后自动复位） */
+    /** 手动模式单片测量（结果返回后自动复位） */
     private fun manualOnce() {
         if (running) return
         if (cur >= pieces.size) resetPieces()
@@ -177,23 +217,16 @@ class DetectionEngine(private var config: DetectConfig) {
         listener?.onStatusChanged(Status.RUN)
         listener?.onRunStateChanged(true)
         detectOnce()
-        val reset = Runnable {
-            running = false
-            listener?.onStatusChanged(Status.IDLE)
-            listener?.onRunStateChanged(false)
-        }
-        manualReset = reset
-        handler.postDelayed(reset, MANUAL_RESET_MS)
     }
 
     /** 停止检测（对应 HTML stopRun） */
     fun stopRun(done: Boolean) {
         running = false
         measureGen++ // 使所有在途测量回调失效
-        autoTick?.let { handler.removeCallbacks(it) }
-        autoTick = null
-        manualReset?.let { handler.removeCallbacks(it) }
-        manualReset = null
+        autoNext?.let { handler.removeCallbacks(it) }
+        autoNext = null
+        motionDriver?.cancel()
+        dataSource.cancel()
         val measuring = pieces.indices.filter { pieces[it].state == Piece.STATE_MEASURING }
         measuring.forEach { pieces[it].state = Piece.STATE_IDLE }
         if (measuring.isNotEmpty()) listener?.onPiecesChanged(measuring)
@@ -228,7 +261,7 @@ class DetectionEngine(private var config: DetectConfig) {
         }
     }
 
-    /** 单片检测流程（对应 HTML detectOnce） */
+    /** 单片检测流程：发起真实测量，结果返回后判定/推进 */
     private fun detectOnce() {
         if (cur >= pieces.size) {
             stopRun(true)
@@ -245,6 +278,15 @@ class DetectionEngine(private var config: DetectConfig) {
         val gen = ++measureGen
         dataSource.measure(index, config) { value ->
             if (!running || gen != measureGen) return@measure
+            // 测量超时/失败：不判定劣化，复位该片并停止
+            if (value == null) {
+                pieces[index].state = Piece.STATE_IDLE
+                listener?.onPiecesChanged(listOf(index))
+                listener?.onProbeState(false)
+                alarm("测量超时：${pieceName(index)} 未收到检测数据")
+                stopRun(false)
+                return@measure
+            }
             val fail = value < config.th
             pieces[index].state = if (fail) Piece.STATE_BAD else Piece.STATE_OK
             pieces[index].value = value
@@ -259,7 +301,24 @@ class DetectionEngine(private var config: DetectConfig) {
             cur++
             listener?.onCurrentChanged(cur)
             publishStats()
+            if (config.isManual) {
+                // 手动单片：结果返回后复位
+                running = false
+                listener?.onStatusChanged(Status.IDLE)
+                listener?.onRunStateChanged(false)
+            } else if (running) {
+                // 自动：间隔后推进下一片（先行走到位再检测）
+                autoNext?.let { handler.removeCallbacks(it) }
+                val next = Runnable { autoStep() }
+                autoNext = next
+                handler.postDelayed(next, AUTO_INTERVAL_MS)
+            }
         }
+    }
+
+    /** 机器人 0x0F X 值入口（由界面在收到真实测量值时调用） */
+    fun onRobotXValue(megaOhm: Float) {
+        (dataSource as? RobotDataSource)?.onXValue(megaOhm)
     }
 
     /** 报警条：显示 4s 后自动收起（对应 HTML alarm()） */
@@ -285,13 +344,13 @@ class DetectionEngine(private var config: DetectConfig) {
     fun destroy() {
         running = false
         handler.removeCallbacksAndMessages(null)
-        (dataSource as? SimulatedSource)?.destroy()
+        dataSource.cancel()
+        motionDriver?.cancel()
         listener = null
     }
 
     companion object {
-        const val AUTO_INTERVAL_MS = 1500L   // HTML: setInterval(detectOnce, 1500)
-        const val MANUAL_RESET_MS = 900L     // HTML: manT 900ms 自动复位
+        const val AUTO_INTERVAL_MS = 1500L   // 自动模式两片之间的间隔
         const val ALARM_DURATION_MS = 4000L  // HTML: alarmT 4000ms
     }
 }

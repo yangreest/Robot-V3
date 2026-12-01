@@ -71,6 +71,10 @@ class DrawerController(
     private var otaDetBusy = false
     private var otaMainBusy = false
 
+    // 机器人心跳实时信息（收到心跳后覆盖演示默认值）
+    private var hbFirmware: String? = null
+    private var hbLink: String? = null
+
     init {
         val inflater = LayoutInflater.from(root.context)
         pageLine = inflater.inflate(R.layout.drawer_page_line, null)
@@ -441,8 +445,10 @@ class DrawerController(
         pageSys.findViewById<TextView>(R.id.sysRbtIp).text = cfg.rbtIp
         pageSys.findViewById<TextView>(R.id.sysCamUrl).text = cfg.rtspUrl()
         pageSys.findViewById<TextView>(R.id.sysMotion).text = "${cfg.motor}mm/s"
-        pageSys.findViewById<TextView>(R.id.sysMainFw).text = "V${mainFw.joinToString(".")}（2026-09-10）"
+        pageSys.findViewById<TextView>(R.id.sysMainFw).text =
+            hbFirmware ?: "V${mainFw.joinToString(".")}（2026-09-10）"
         pageSys.findViewById<TextView>(R.id.sysDetFw).text = "V${detFw.joinToString(".")}"
+        hbLink?.let { pageSys.findViewById<TextView>(R.id.sysLink).text = it }
     }
 
     private fun voltageOptionsIndex(level: String): Int {
@@ -515,5 +521,20 @@ class DrawerController(
     fun setSysInfo(linkState: String?, rcType: String?) {
         linkState?.let { pageSys.findViewById<TextView>(R.id.sysLink).text = it }
         rcType?.let { pageSys.findViewById<TextView>(R.id.sysRcType).text = it }
+    }
+
+    /**
+     * 机器人心跳实时信息：固件版本与链路详情。
+     * 缓存后在抽屉打开回填时优先使用，避免被演示默认值覆盖。
+     */
+    fun setRobotHeartbeat(firmware: String?, linkDetail: String?) {
+        firmware?.let {
+            hbFirmware = it
+            pageSys.findViewById<TextView>(R.id.sysMainFw).text = it
+        }
+        linkDetail?.let {
+            hbLink = it
+            pageSys.findViewById<TextView>(R.id.sysLink).text = it
+        }
     }
 }

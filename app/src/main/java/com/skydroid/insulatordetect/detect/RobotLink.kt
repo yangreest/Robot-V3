@@ -2,6 +2,7 @@ package com.skydroid.insulatordetect.detect
 
 import android.util.Log
 import com.skydroid.insulatordetect.String2ByteArrayUtils
+import com.skydroid.insulatordetect.protocol.DeviceHeartBeat
 import com.skydroid.insulatordetect.protocol.WHSDControlBoardProtocol
 import com.skydroid.rcsdk.PipelineManager
 import com.skydroid.rcsdk.comm.CommListener
@@ -13,18 +14,40 @@ import com.skydroid.rcsdk.common.pipeline.Pipeline
  * 机器人数传链路封装：基于 RCSDK 数传管道（UART0）与机器人主控通信。
  *
  * 控制模块协议帧在 [parseFrame] 中接入统一解析器与心跳应答；
- * 检测数据源当前仍由 [SimulatedSource] 驱动，机器人电量等信息使用演示默认值。
+ * 解析出的心跳/测量值/传感器/到位等事件经 [Listener] 转发给界面。
+ * 心跳发送（200ms ACK）由协议线程在连接成功后自动启动。
  */
 class RobotLink {
 
     interface Listener {
         fun onLinkStateChanged(connected: Boolean)
 
-        /** 机器人电量百分比 */
-        fun onRobotBattery(percent: Int)
-
         /** 机器人上报的原始数据（调试显示） */
         fun onRobotData(text: String)
+
+        /** 0x00 模块心跳（200ms 一次），回调在数传接收线程 */
+        fun onHeartBeat(hb: DeviceHeartBeat) {}
+
+        /** 0x0F 绝缘子 X 值（MΩ），真实测量结果 */
+        fun onZeroValue(megaOhm: Float) {}
+
+        /** 0x11 传感器指令反馈（状态/电量/结果） */
+        fun onSensorData(data: WHSDControlBoardProtocol.SensorData) {}
+
+        /** 0x1A 舵机到位反馈 */
+        fun onServoArrival(fb: WHSDControlBoardProtocol.ServoArrivalFeedback) {}
+
+        /** 0x18 自动行走配置应答 */
+        fun onAutoWalkAnswer(ans: WHSDControlBoardProtocol.AutoWalkAnswer) {}
+
+        /** 单字节执行结果应答（0x05 电机等） */
+        fun onCommandAck(cmd: Int, value: Int) {}
+
+        /** 0x06 电机故障反馈 */
+        fun onMotorFault(motorType: Int, motorIndex: Int, status: Int) {}
+
+        /** 0x08 继电器状态反馈 */
+        fun onRelayState(on: Boolean) {}
     }
 
     var listener: Listener? = null
@@ -42,10 +65,44 @@ class RobotLink {
         // 必须显式限定 this@RobotLink：apply 块内 this 是协议对象，
         // 裸写 send 会解析到 protocol.send 自身，造成心跳线程无限递归 StackOverflowError
         setSender { data -> this@RobotLink.send(data); Unit }
+        // 将协议解析事件转发给界面 Listener（回调在数传接收线程，界面需自行切主线程）
+        setListener(object : WHSDControlBoardProtocol.Listener {
+            override fun onHeartBeat(heartBeat: DeviceHeartBeat) {
+                this@RobotLink.listener?.onHeartBeat(heartBeat)
+            }
+
+            override fun onZeroValue(megaOhm: Float) {
+                this@RobotLink.listener?.onZeroValue(megaOhm)
+            }
+
+            override fun onSensorData(data: WHSDControlBoardProtocol.SensorData) {
+                this@RobotLink.listener?.onSensorData(data)
+            }
+
+            override fun onServoArrival(feedback: WHSDControlBoardProtocol.ServoArrivalFeedback) {
+                this@RobotLink.listener?.onServoArrival(feedback)
+            }
+
+            override fun onAutoWalkAnswer(answer: WHSDControlBoardProtocol.AutoWalkAnswer) {
+                this@RobotLink.listener?.onAutoWalkAnswer(answer)
+            }
+
+            override fun onCommandAck(cmd: Int, value: Int) {
+                this@RobotLink.listener?.onCommandAck(cmd, value)
+            }
+
+            override fun onMotorFault(motorType: Int, motorIndex: Int, status: Int) {
+                this@RobotLink.listener?.onMotorFault(motorType, motorIndex, status)
+            }
+
+            override fun onRelayState(on: Boolean) {
+                this@RobotLink.listener?.onRelayState(on)
+            }
+        })
     }
 
-    /** 机器人电量（真实协议接入前为演示值，检测运行时由界面缓慢扣减） */
-    var robotBattery = 82
+    /** 机器人电量（由心跳 Byte16 实时更新，初始 0 表示尚未收到心跳） */
+    var robotBattery = 0
         private set
 
     fun updateRobotBattery(percent: Int) {
