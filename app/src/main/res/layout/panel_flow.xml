@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  临时检测流程浮窗：右侧悬浮卡片，按步骤列表实时显示检测执行进度。
+  由顶栏"流程"按钮开关，步骤行由 FlowPanel 动态生成。
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/flowPanel"
+    android:layout_width="230dp"
+    android:layout_height="212dp"
+    android:layout_gravity="top|end"
+    android:layout_marginTop="112dp"
+    android:layout_marginEnd="8dp"
+    android:background="@drawable/bg_flow_panel"
+    android:orientation="vertical"
+    android:paddingStart="10dp"
+    android:paddingTop="6dp"
+    android:paddingEnd="10dp"
+    android:paddingBottom="6dp"
+    android:visibility="gone"
+    tools:visibility="visible">
+
+    <!-- 标题行：标题 + 当前片 + 关闭 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="26dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="检测流程"
+            android:textColor="@color/dt_txt"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvFlowPiece"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:singleLine="true"
+            android:textColor="@color/dt_txt2"
+            android:textSize="10sp"
+            tools:text="手动 · 第 1 片" />
+
+        <TextView
+            android:id="@+id/btnFlowClose"
+            android:layout_width="26dp"
+            android:layout_height="26dp"
+            android:gravity="center"
+            android:text="✕"
+            android:textColor="@color/dt_txt2"
+            android:textSize="12sp" />
+    </LinearLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="#1AFFFFFF" />
+
+    <!-- 步骤列表（FlowPanel 动态填充） -->
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="4dp"
+        android:layout_weight="1"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:id="@+id/flowSteps"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+    </ScrollView>
+</LinearLayout>

@@ -237,6 +237,20 @@
             </LinearLayout>
         </LinearLayout>
 
+        <!-- 流程浮窗开关（临时窗口，显示检测步骤列表） -->
+        <TextView
+            android:id="@+id/btnFlow"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_ctl_pill"
+            android:gravity="center"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:text="流程"
+            android:textColor="@color/dt_txt2"
+            android:textSize="12sp" />
+
         <!-- ⋯ 菜单按钮（40dp 触控热区） -->
         <ImageView
             android:id="@+id/btnMenu"
@@ -572,6 +586,9 @@
             android:layout_height="80dp"
             android:layout_marginTop="4dp" />
     </LinearLayout>
+
+    <!-- ===== 临时检测流程浮窗（顶栏"流程"按钮开关，步骤列表实时显示） ===== -->
+    <include layout="@layout/panel_flow" />
 
     <!-- ===== Toast 容器（瞬态浮层，不拦截触摸；与图传提示共用 y176 浮层带，避开曲线面板） ===== -->
     <LinearLayout

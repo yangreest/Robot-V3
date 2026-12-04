@@ -50,6 +50,7 @@ import com.skydroid.insulatordetect.rc.RCInputMonitor
 import com.skydroid.insulatordetect.ui.BatteryView
 import com.skydroid.insulatordetect.ui.CurveView
 import com.skydroid.insulatordetect.ui.DrawerController
+import com.skydroid.insulatordetect.ui.FlowPanel
 import com.skydroid.insulatordetect.ui.PieceAdapter
 import com.skydroid.insulatordetect.ui.ReportDialogFragment
 import com.skydroid.insulatordetect.util.DpUtils
@@ -89,6 +90,9 @@ class DetectMainActivity : AppCompatActivity(),
         private const val AUTO_WALK_ARRIVE_TIMEOUT_MS = 8000L
         // 心跳行走电机状态 7 = 自动行走到位
         private const val WALK_STATUS_ARRIVED = 7
+
+        // 探针舵机到位等待超时（0x1A 正常到位/超时均上报，此处为上位机兜底）
+        private const val PROBE_ARRIVE_TIMEOUT_MS = 8000L
 
         private const val MEDIA_DIRECTORY = "InsulatorRobot"
         private const val ACTION_CAPTURE = 1
@@ -145,6 +149,7 @@ class DetectMainActivity : AppCompatActivity(),
     private val autoWalkTimeout = Runnable {
         if (autoArrivalPending != null) {
             autoArrivalPending = null
+            flowPanel.mark(FlowPanel.WALK_ARRIVE, FlowPanel.State.FAILED, "8s 超时")
             robotLink.send(WHSDControlBoardProtocol.motorRun(
                 WHSDControlBoardProtocol.MOTOR_GROUP_WALKING,
                 HORIZONTAL_MOTOR_ENABLE,
@@ -171,7 +176,9 @@ class DetectMainActivity : AppCompatActivity(),
                     AUTO_WALK_CONTINUE_MS, AUTO_WALK_TIMEOUT_MS
                 ))
                 autoWalkConfigured = true
+                flowPanel.mark(FlowPanel.WALK_CFG, FlowPanel.State.DONE, "1000/6000ms")
             }
+            flowPanel.mark(FlowPanel.WALK, FlowPanel.State.RUNNING, "动作4")
             val sent = robotLink.send(WHSDControlBoardProtocol.motorRun(
                 WHSDControlBoardProtocol.MOTOR_GROUP_WALKING,
                 HORIZONTAL_MOTOR_ENABLE,
@@ -186,6 +193,65 @@ class DetectMainActivity : AppCompatActivity(),
         override fun cancel() {
             autoArrivalPending = null
             handler.removeCallbacks(autoWalkTimeout)
+        }
+    }
+
+    /* ==================== 探针运动 / 到位状态 ==================== */
+    /** 等待探针到位后的测量回调（null 表示当前不在探针门控中） */
+    private var probeArrivalPending: ((Boolean) -> Unit)? = null
+
+    /** 探针到位超时保护：未收到 0x1A 反馈则按失败处理 */
+    private val probeArriveTimeout = Runnable {
+        val cb = probeArrivalPending ?: return@Runnable
+        probeArrivalPending = null
+        flowPanel.mark(FlowPanel.PROBE_ARRIVE, FlowPanel.State.FAILED, "8s 超时")
+        cb(false)
+    }
+
+    /**
+     * 引擎探针驱动：0x05 舵机组前往内测/外侧角度，0x1A 到位后回调测量；
+     * 复位时下发 servoReset 角度。方向由引擎按单联/双联与安装位置判定。
+     */
+    private val probeDriver = object : DetectionEngine.ProbeDriver {
+        override fun extend(inner: Boolean, onResult: (Boolean) -> Unit) {
+            if (!robotLink.isConnected) {
+                onResult(false)
+                return
+            }
+            val angle = if (inner) config.servoInner else config.servoOuter
+            probeArrivalPending = onResult
+            flowPanel.mark(FlowPanel.PROBE_MOVE, FlowPanel.State.RUNNING,
+                "${if (inner) "向内" else "向外"} $angle°")
+            val sent = robotLink.send(WHSDControlBoardProtocol.motorRun(
+                WHSDControlBoardProtocol.MOTOR_GROUP_SERVO,
+                SERVO_MOTOR_ENABLE,
+                WHSDControlBoardProtocol.MOTOR_ACTION_FORWARD,
+                angle
+            ))
+            if (!sent) {
+                probeArrivalPending = null
+                onResult(false)
+                return
+            }
+            showToast("探针前往${if (inner) "内侧" else "外侧"}（$angle°）")
+            handler.removeCallbacks(probeArriveTimeout)
+            handler.postDelayed(probeArriveTimeout, PROBE_ARRIVE_TIMEOUT_MS)
+        }
+
+        override fun reset() {
+            probeArrivalPending = null
+            handler.removeCallbacks(probeArriveTimeout)
+            robotLink.send(WHSDControlBoardProtocol.motorRun(
+                WHSDControlBoardProtocol.MOTOR_GROUP_SERVO,
+                SERVO_MOTOR_ENABLE,
+                WHSDControlBoardProtocol.MOTOR_ACTION_FORWARD,
+                config.servoReset
+            ))
+        }
+
+        override fun cancel() {
+            probeArrivalPending = null
+            handler.removeCallbacks(probeArriveTimeout)
         }
     }
 
@@ -312,6 +378,11 @@ class DetectMainActivity : AppCompatActivity(),
     // 抽屉
     private lateinit var drawerController: DrawerController
 
+    // 临时检测流程浮窗
+    private lateinit var flowPanel: FlowPanel
+    /** 流程浮窗当前展示的片下标（自动模式逐片重建步骤列表） */
+    private var flowPiece = -1
+
     /* ==================== 动画/状态 ==================== */
     private var dotAnimator: ObjectAnimator? = null
     private var toastHideRunnable: Runnable? = null
@@ -372,8 +443,19 @@ class DetectMainActivity : AppCompatActivity(),
         (engine.dataSource as? RobotDataSource)?.sender = { frame -> robotLink.send(frame) }
         // 自动模式：先自动行走到位再检测
         engine.motionDriver = motionDriver
+        // 探针门控：先运动到测量位（0x1A 到位）再测量，结束后复位
+        engine.probeDriver = probeDriver
+        // 流程步骤事件 → 临时流程浮窗
+        engine.flowListener = object : DetectionEngine.FlowListener {
+            override fun onFlowStep(step: String, state: Int, detail: String?) {
+                flowPanel.mark(step, FlowPanel.State.values()[state], detail)
+            }
+        }
 
         bindViews()
+        flowPanel = FlowPanel(findViewById(R.id.flowPanel))
+        findViewById<View>(R.id.btnFlow).setOnClickListener { flowPanel.toggle() }
+        findViewById<View>(R.id.btnFlowClose).setOnClickListener { flowPanel.hide() }
         initRecyclerView()
         initChannelChips()
         initDrawer()
@@ -667,6 +749,11 @@ class DetectMainActivity : AppCompatActivity(),
     override fun onCurrentChanged(index: Int) {
         runOnUiThread {
             if (index < 0 || index >= engine.pieces.size) return@runOnUiThread
+            // 自动模式推进到新片：重建流程浮窗步骤列表
+            if (!config.isManual && engine.running && index != flowPiece) {
+                flowPiece = index
+                flowPanel.begin(false, engine.pieceName(index))
+            }
             val pos = if (config.isDual) (index / 2) * 3 + (index % 2) + 1 else index
             rvPieces.smoothScrollToPosition(pos)
         }
@@ -744,6 +831,14 @@ class DetectMainActivity : AppCompatActivity(),
                 tvStart.text = if (config.isManual) "检测当前片" else "开始检测"
                 tvStart.setTextColor(0xFF3DDC84.toInt())
                 btnStart.setBackgroundResource(R.drawable.bg_ctl_pill_main)
+                // 流程浮窗收尾：全部测完置完成，否则进行中步骤标失败
+                if (engine.pieces.isNotEmpty() &&
+                    engine.pieces.all { it.state == Piece.STATE_OK || it.state == Piece.STATE_BAD }
+                ) {
+                    flowPanel.complete()
+                } else {
+                    flowPanel.stop("已停止")
+                }
             }
         }
     }
@@ -957,6 +1052,10 @@ class DetectMainActivity : AppCompatActivity(),
             return
         }
         // 检测开启帧（0x11）由真实数据源在每片 measure 时下发，此处不重复发送
+        flowPiece = engine.cur
+        // 已测完时 cur 越界，引擎会先重建片列表，此处标签兜底
+        val label = if (engine.cur < engine.pieces.size) engine.pieceName(engine.cur) else "第 1 片"
+        flowPanel.begin(config.isManual, label)
         engine.onMainButton()
     }
 
@@ -1044,6 +1143,8 @@ class DetectMainActivity : AppCompatActivity(),
         if (status == WALK_STATUS_ARRIVED && prev != WALK_STATUS_ARRIVED) {
             autoArrivalPending = null
             handler.removeCallbacks(autoWalkTimeout)
+            flowPanel.mark(FlowPanel.WALK_ARRIVE, FlowPanel.State.DONE, "到位")
+            flowPanel.mark(FlowPanel.WALK, FlowPanel.State.DONE, "已停止")
             robotLink.send(WHSDControlBoardProtocol.motorRun(
                 WHSDControlBoardProtocol.MOTOR_GROUP_WALKING,
                 HORIZONTAL_MOTOR_ENABLE,
@@ -1078,9 +1179,18 @@ class DetectMainActivity : AppCompatActivity(),
         runOnUiThread { lastRcRelayOn = on }
     }
 
-    /** 0x1A 舵机到位反馈（调试日志） */
+    /** 0x1A 舵机到位反馈：完成探针门控回调（result=1 正常到位，0 超时未到位） */
     override fun onServoArrival(fb: WHSDControlBoardProtocol.ServoArrivalFeedback) {
         Log.d(TAG, "舵机到位 result=${fb.result} target=${fb.targetPos} actual=${fb.actualPos} arrived=${fb.isArrived}")
+        runOnUiThread {
+            val cb = probeArrivalPending ?: return@runOnUiThread
+            probeArrivalPending = null
+            handler.removeCallbacks(probeArriveTimeout)
+            flowPanel.mark(FlowPanel.PROBE_ARRIVE,
+                if (fb.result == 1) FlowPanel.State.DONE else FlowPanel.State.FAILED,
+                if (fb.result == 1) "到位" else "超时未到位")
+            cb(fb.result == 1)
+        }
     }
 
     /** 0x18 自动行走配置应答（调试日志） */

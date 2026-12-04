@@ -69,7 +69,8 @@ class RobotDataSource : DetectDataSource {
 /**
  * 检测状态机：auto 模式逐片推进（可由 [MotionDriver] 先自动行走到位再检测）；
  * manual 模式单片测量；劣化判定 value < th；双联串左右两列按行生成，逐行推进。
- * 测量值来自机器人真实 0x0F X 值，不再使用模拟数据。
+ * 每片检测前由 [ProbeDriver] 先把探针运动到测量位（单联固定向内；双联按安装位置与列别），
+ * 到位后再发起真实测量，结果返回后探针复位。测量值来自机器人真实 0x0F X 值，不再使用模拟数据。
  */
 class DetectionEngine(private var config: DetectConfig) {
 
@@ -82,6 +83,17 @@ class DetectionEngine(private var config: DetectConfig) {
      */
     interface MotionDriver {
         fun moveToPiece(index: Int, onArrived: () -> Unit)
+        fun cancel()
+    }
+
+    /**
+     * 探针运动驱动：测量前先把探针运动到测量位（inner=true 向内 / false 向外），
+     * 收到 0x1A 到位反馈后回调 onResult(true)，超时/未到位回调 false；
+     * 测量结束或停止时由 [reset] 下发复位角度指令。由界面基于 0x05 舵机组指令实现。
+     */
+    interface ProbeDriver {
+        fun extend(inner: Boolean, onResult: (arrived: Boolean) -> Unit)
+        fun reset()
         fun cancel()
     }
 
@@ -116,11 +128,25 @@ class DetectionEngine(private var config: DetectConfig) {
         fun onRunStateChanged(running: Boolean)
     }
 
+    /** 流程步骤事件：供临时流程浮窗按步骤实时显示（状态值见 FlowPanel.State 序号） */
+    interface FlowListener {
+        fun onFlowStep(step: String, state: Int, detail: String?)
+    }
+
     var listener: Listener? = null
+
+    /** 流程步骤监听（临时流程浮窗） */
+    var flowListener: FlowListener? = null
     var dataSource: DetectDataSource = RobotDataSource()
 
     /** 自动模式运动驱动（null 时不做行走门控，直接检测） */
     var motionDriver: MotionDriver? = null
+
+    /** 探针运动驱动（null 时不做探针门控，直接测量） */
+    var probeDriver: ProbeDriver? = null
+
+    /** 探针已伸出未复位标志，避免重复下发复位指令 */
+    private var probeExtended = false
 
     val pieces = mutableListOf<Piece>()
     val badList = mutableListOf<BadRecord>()
@@ -227,6 +253,11 @@ class DetectionEngine(private var config: DetectConfig) {
         autoNext = null
         motionDriver?.cancel()
         dataSource.cancel()
+        probeDriver?.cancel()
+        if (probeExtended) {
+            probeExtended = false
+            probeDriver?.reset()
+        }
         val measuring = pieces.indices.filter { pieces[it].state == Piece.STATE_MEASURING }
         measuring.forEach { pieces[it].state = Piece.STATE_IDLE }
         if (measuring.isNotEmpty()) listener?.onPiecesChanged(measuring)
@@ -261,7 +292,7 @@ class DetectionEngine(private var config: DetectConfig) {
         }
     }
 
-    /** 单片检测流程：发起真实测量，结果返回后判定/推进 */
+    /** 单片检测流程：探针先运动到位 → 发起真实测量 → 结果返回后判定/复位/推进 */
     private fun detectOnce() {
         if (cur >= pieces.size) {
             stopRun(true)
@@ -273,21 +304,58 @@ class DetectionEngine(private var config: DetectConfig) {
         pieces[index].state = Piece.STATE_MEASURING
         listener?.onPiecesChanged((prev + index).distinct())
         listener?.onCurrentChanged(index)
+        val gen = ++measureGen
+        val driver = probeDriver
+        if (driver != null) {
+            // 探针运动门控：到位（0x1A）后才开始测量
+            probeExtended = true
+            fireFlow("probeMove", 1, if (probeInner(index)) "向内" else "向外")
+            driver.extend(probeInner(index)) { arrived ->
+                if (!running || gen != measureGen) return@extend
+                if (!arrived) {
+                    fireFlow("probeArrive", 3, "未到位")
+                    pieces[index].state = Piece.STATE_IDLE
+                    listener?.onPiecesChanged(listOf(index))
+                    resetProbe()
+                    alarm("探针到位超时：${pieceName(index)} 未到达测量位置")
+                    stopRun(false)
+                    return@extend
+                }
+                startMeasure(index, gen)
+            }
+        } else {
+            startMeasure(index, gen)
+        }
+    }
+
+    /** 探针方向：单联固定向内；双联大号侧左内/右外，小号侧左外/右内 */
+    private fun probeInner(index: Int): Boolean {
+        if (!config.isDual) return true
+        val left = pieces[index].label.startsWith("左")
+        return if (config.position == "小号侧") !left else left
+    }
+
+    /** 探针伸出·接触后发起真实测量（0x11 开启 → 等 0x0F X 值） */
+    private fun startMeasure(index: Int, gen: Int) {
+        fireFlow("probeArrive", 2, "到位")
+        fireFlow("measure", 1, "已下发 0x11")
         listener?.onProbeState(true)
         listener?.onPulse(config.kv)
-        val gen = ++measureGen
         dataSource.measure(index, config) { value ->
             if (!running || gen != measureGen) return@measure
             // 测量超时/失败：不判定劣化，复位该片并停止
             if (value == null) {
+                fireFlow("measure", 3, "8s 未收到 X 值")
                 pieces[index].state = Piece.STATE_IDLE
                 listener?.onPiecesChanged(listOf(index))
-                listener?.onProbeState(false)
+                resetProbe()
                 alarm("测量超时：${pieceName(index)} 未收到检测数据")
                 stopRun(false)
                 return@measure
             }
             val fail = value < config.th
+            fireFlow("data", 2, "$value MΩ")
+            fireFlow("judge", 2, if (fail) "劣化" else "合格")
             pieces[index].state = if (fail) Piece.STATE_BAD else Piece.STATE_OK
             pieces[index].value = value
             if (fail) {
@@ -296,7 +364,7 @@ class DetectionEngine(private var config: DetectConfig) {
             } else {
                 listener?.onStatusChanged(Status.RUN)
             }
-            listener?.onProbeState(false)
+            resetProbe()
             listener?.onPiecesChanged(listOf(index))
             cur++
             listener?.onCurrentChanged(cur)
@@ -308,12 +376,29 @@ class DetectionEngine(private var config: DetectConfig) {
                 listener?.onRunStateChanged(false)
             } else if (running) {
                 // 自动：间隔后推进下一片（先行走到位再检测）
+                fireFlow("next", 1, "1.5s 后推进")
                 autoNext?.let { handler.removeCallbacks(it) }
                 val next = Runnable { autoStep() }
                 autoNext = next
                 handler.postDelayed(next, AUTO_INTERVAL_MS)
             }
         }
+    }
+
+    /** 探针复位：下发复位舵机指令并恢复显示 */
+    private fun resetProbe() {
+        fireFlow("probeReset", 1, null)
+        if (probeExtended) {
+            probeExtended = false
+            probeDriver?.reset()
+        }
+        listener?.onProbeState(false)
+        fireFlow("probeReset", 2, null)
+    }
+
+    /** 发射流程步骤事件（state：0等待 1进行中 2完成 3失败，与 FlowPanel.State 序号一致） */
+    private fun fireFlow(step: String, state: Int, detail: String?) {
+        flowListener?.onFlowStep(step, state, detail)
     }
 
     /** 机器人 0x0F X 值入口（由界面在收到真实测量值时调用） */
@@ -346,6 +431,7 @@ class DetectionEngine(private var config: DetectConfig) {
         handler.removeCallbacksAndMessages(null)
         dataSource.cancel()
         motionDriver?.cancel()
+        probeDriver?.cancel()
         listener = null
     }
 
