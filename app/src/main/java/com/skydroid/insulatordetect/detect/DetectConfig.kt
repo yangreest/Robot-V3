@@ -23,9 +23,8 @@ data class DetectConfig(
     var th: Int = 500,                   // 劣化判定阈值 MΩ
     var retest: Int = 2,                 // 报警片自动复测次数
     var bitrate: String = "中",          // 图传码率：低/中/高
-    var motor: Int = 80,                 // 电机行走速度 mm/s
-    var ext: Int = 35,                   // 探针伸出速度 mm/s
-    var ret: Int = 50,                   // 探针复位速度 mm/s
+    var motor: Int = 1,                  // 电机行走速度序号：0低/1中/2高（即协议 0x05 Byte3 速度档）
+    var probe: Int = 35,                 // 探针速度 mm/s（伸出/复位共用，随角度经 0x05 扩展帧下发）
     // 探针位置角度（°，限幅 0~230），L1/L2/R1 按对应值控制舵机
     var servoInner: Int = 90,            // 内测位置
     var servoOuter: Int = 180,           // 外侧位置
@@ -37,6 +36,11 @@ data class DetectConfig(
 ) {
     val isDual: Boolean get() = linkType == LINK_DUAL
     val isManual: Boolean get() = mode == MODE_MANUAL
+
+    init {
+        // 旧版本配置以 mm/s（20~200）保存行走速度，按区间迁移为速度序号，默认段归中速
+        if (motor !in 0..2) motor = if (motor < 60) 0 else if (motor <= 120) 1 else 2
+    }
 
     /** 旧版本仅保存摄像头 IP，读取旧配置时兜底拼接默认流地址 */
     private var camIp: String? = null

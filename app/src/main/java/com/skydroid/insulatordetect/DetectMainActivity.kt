@@ -118,6 +118,7 @@ class DetectMainActivity : AppCompatActivity(),
     private var lastRcRelayOn: Boolean? = null
     private var rcAutoWalkEnabled = false
     private var horizontalAction: Int? = null
+    /** 行走电机当前速度档（0低/1中/2高）：初始取配置序号，拨轮可在其上±1 微调 */
     private var motorSpeed = WHSDControlBoardProtocol.SPEED_MID
 
     /** 上一次运动的电机指令（组/使能/动作），拨轮调速时按新速度重发；-1 表示尚无运动 */
@@ -209,8 +210,8 @@ class DetectMainActivity : AppCompatActivity(),
     }
 
     /**
-     * 引擎探针驱动：0x05 舵机组前往内测/外侧角度，0x1A 到位后回调测量；
-     * 复位时下发 servoReset 角度。方向由引擎按单联/双联与安装位置判定。
+     * 引擎探针驱动：0x05 舵机组扩展帧（角度 + 探针速度）前往内测/外侧角度，0x1A 到位后回调测量；
+     * 复位时下发 servoReset 角度。伸出/复位共用配置中的单一探针速度，方向由引擎按单联/双联与安装位置判定。
      */
     private val probeDriver = object : DetectionEngine.ProbeDriver {
         override fun extend(inner: Boolean, onResult: (Boolean) -> Unit) {
@@ -221,19 +222,20 @@ class DetectMainActivity : AppCompatActivity(),
             val angle = if (inner) config.servoInner else config.servoOuter
             probeArrivalPending = onResult
             flowPanel.mark(FlowPanel.PROBE_MOVE, FlowPanel.State.RUNNING,
-                "${if (inner) "向内" else "向外"} $angle°")
-            val sent = robotLink.send(WHSDControlBoardProtocol.motorRun(
+                "${if (inner) "向内" else "向外"} $angle°·${config.probe}mm/s")
+            val sent = robotLink.send(WHSDControlBoardProtocol.motorRunWithAngle(
                 WHSDControlBoardProtocol.MOTOR_GROUP_SERVO,
                 SERVO_MOTOR_ENABLE,
                 WHSDControlBoardProtocol.MOTOR_ACTION_FORWARD,
-                angle
+                angle,
+                config.probe
             ))
             if (!sent) {
                 probeArrivalPending = null
                 onResult(false)
                 return
             }
-            showToast("探针前往${if (inner) "内侧" else "外侧"}（$angle°）")
+            showToast("探针前往${if (inner) "内侧" else "外侧"}（$angle°·${config.probe}mm/s）")
             handler.removeCallbacks(probeArriveTimeout)
             handler.postDelayed(probeArriveTimeout, PROBE_ARRIVE_TIMEOUT_MS)
         }
@@ -241,11 +243,12 @@ class DetectMainActivity : AppCompatActivity(),
         override fun reset() {
             probeArrivalPending = null
             handler.removeCallbacks(probeArriveTimeout)
-            robotLink.send(WHSDControlBoardProtocol.motorRun(
+            robotLink.send(WHSDControlBoardProtocol.motorRunWithAngle(
                 WHSDControlBoardProtocol.MOTOR_GROUP_SERVO,
                 SERVO_MOTOR_ENABLE,
                 WHSDControlBoardProtocol.MOTOR_ACTION_FORWARD,
-                config.servoReset
+                config.servoReset,
+                config.probe
             ))
         }
 
@@ -439,6 +442,8 @@ class DetectMainActivity : AppCompatActivity(),
 
         configStore = ConfigStore(this)
         config = configStore.load()
+        // 行走速度按配置序号配速（下拉框序号即协议 0x05 Byte3 速度值）
+        motorSpeed = config.motor
         engine = DetectionEngine(config)
         engine.listener = this
         // 真实数据源：测量帧经数传下发，0x0F X 值由 onZeroValue 回调回填
@@ -1064,13 +1069,14 @@ class DetectMainActivity : AppCompatActivity(),
         else -> "未知"
     }
 
-    /** 舵机按角度定位（0x05 Byte3 为角度而非速度），不参与拨轮调速 */
+    /** 舵机按角度定位（0x05 扩展帧：角度 + 探针速度），不参与拨轮调速 */
     private fun moveServo(angle: Int, position: String) {
-        robotLink.send(WHSDControlBoardProtocol.motorRun(
+        robotLink.send(WHSDControlBoardProtocol.motorRunWithAngle(
             WHSDControlBoardProtocol.MOTOR_GROUP_SERVO,
             SERVO_MOTOR_ENABLE,
             WHSDControlBoardProtocol.MOTOR_ACTION_FORWARD,
-            angle
+            angle,
+            config.probe
         ))
         showToast("舵机前往$position 位置（$angle°）")
     }
@@ -1263,6 +1269,8 @@ class DetectMainActivity : AppCompatActivity(),
     override fun onConfigSaved(cfg: DetectConfig, resetPieces: Boolean) {
         config = cfg
         configStore.save(cfg)
+        // 下拉框改档后立即生效：后续行走指令按新序号配速，拨轮继续在其上微调
+        motorSpeed = cfg.motor
         engine.updateConfig(cfg)
         updateTopInfo()
         updateModeButton()

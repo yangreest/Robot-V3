@@ -242,17 +242,10 @@ class DrawerController(
         bindSeg(pageParam.findViewById(R.id.segRetest), blue = false)
         bindSeg(pageParam.findViewById(R.id.segBitrate), blue = false)
 
-        val fMotor = pageParam.findViewById<SeekBar>(R.id.fMotor)
-        val fMotorV = pageParam.findViewById<TextView>(R.id.fMotorV)
-        fMotor.setOnSeekBarChangeListener(progressListener { p -> fMotorV.text = "${p * 5 + 20} mm/s" })
-
-        val fExt = pageParam.findViewById<SeekBar>(R.id.fExt)
-        val fExtV = pageParam.findViewById<TextView>(R.id.fExtV)
-        fExt.setOnSeekBarChangeListener(progressListener { p -> fExtV.text = "${p + 5} mm/s" })
-
-        val fRet = pageParam.findViewById<SeekBar>(R.id.fRet)
-        val fRetV = pageParam.findViewById<TextView>(R.id.fRetV)
-        fRet.setOnSeekBarChangeListener(progressListener { p -> fRetV.text = "${p + 5} mm/s" })
+        // 电机行走速度为下拉选档（序号即协议速度值），无需滑条监听
+        val fProbe = pageParam.findViewById<SeekBar>(R.id.fProbe)
+        val fProbeV = pageParam.findViewById<TextView>(R.id.fProbeV)
+        fProbe.setOnSeekBarChangeListener(progressListener { p -> fProbeV.text = "${p + 5} mm/s" })
 
         pageParam.findViewById<View>(R.id.btnApplyRbtIp).setOnClickListener { applyRobotIp() }
         pageParam.findViewById<View>(R.id.btnApplyCamUrl).setOnClickListener { applyCamUrl() }
@@ -270,9 +263,8 @@ class DrawerController(
         cfg.retest = segSelectedIndex(pageParam.findViewById(R.id.segRetest)) + 1
         cfg.bitrate = segSelectedText(pageParam.findViewById(R.id.segBitrate))?.substring(0, 1)
             ?: cfg.bitrate
-        cfg.motor = pageParam.findViewById<SeekBar>(R.id.fMotor).progress * 5 + 20
-        cfg.ext = pageParam.findViewById<SeekBar>(R.id.fExt).progress + 5
-        cfg.ret = pageParam.findViewById<SeekBar>(R.id.fRet).progress + 5
+        cfg.motor = pageParam.findViewById<Spinner>(R.id.fMotor).selectedItemPosition
+        cfg.probe = pageParam.findViewById<SeekBar>(R.id.fProbe).progress + 5
         // 探针位置角度：非法/空输入保留原值，有效值限幅 0~200
         cfg.servoInner = pageParam.findViewById<EditText>(R.id.fServoInner).text.toString()
             .toIntOrNull()?.coerceIn(0, 230) ?: cfg.servoInner
@@ -283,7 +275,7 @@ class DrawerController(
         callback.onConfigSaved(cfg, false)
         close()
         callback.showToast(
-            "参数已下发：电机 ${cfg.motor}mm/s · 探针 伸${cfg.ext}/复${cfg.ret} mm/s · " +
+            "参数已下发：电机 ${motorSpeedName(cfg.motor)} · 探针 ${cfg.probe}mm/s · " +
                     "角度 内${cfg.servoInner}/外${cfg.servoOuter}/复${cfg.servoReset}°"
         )
     }
@@ -426,15 +418,10 @@ class DrawerController(
             "高" -> "高（画质优先）"
             else -> "中"
         })
-        val fMotor = pageParam.findViewById<SeekBar>(R.id.fMotor)
-        fMotor.progress = ((cfg.motor - 20) / 5).coerceIn(0, 36)
-        pageParam.findViewById<TextView>(R.id.fMotorV).text = "${cfg.motor} mm/s"
-        val fExt = pageParam.findViewById<SeekBar>(R.id.fExt)
-        fExt.progress = (cfg.ext - 5).coerceIn(0, 75)
-        pageParam.findViewById<TextView>(R.id.fExtV).text = "${cfg.ext} mm/s"
-        val fRet = pageParam.findViewById<SeekBar>(R.id.fRet)
-        fRet.progress = (cfg.ret - 5).coerceIn(0, 95)
-        pageParam.findViewById<TextView>(R.id.fRetV).text = "${cfg.ret} mm/s"
+        pageParam.findViewById<Spinner>(R.id.fMotor).setSelection(cfg.motor.coerceIn(0, 2))
+        val fProbe = pageParam.findViewById<SeekBar>(R.id.fProbe)
+        fProbe.progress = (cfg.probe - 5).coerceIn(0, 75)
+        pageParam.findViewById<TextView>(R.id.fProbeV).text = "${cfg.probe} mm/s"
         pageParam.findViewById<EditText>(R.id.fServoInner).setText(cfg.servoInner.toString())
         pageParam.findViewById<EditText>(R.id.fServoOuter).setText(cfg.servoOuter.toString())
         pageParam.findViewById<EditText>(R.id.fServoReset).setText(cfg.servoReset.toString())
@@ -444,12 +431,16 @@ class DrawerController(
         // 系统信息页
         pageSys.findViewById<TextView>(R.id.sysRbtIp).text = cfg.rbtIp
         pageSys.findViewById<TextView>(R.id.sysCamUrl).text = cfg.rtspUrl()
-        pageSys.findViewById<TextView>(R.id.sysMotion).text = "${cfg.motor}mm/s"
+        pageSys.findViewById<TextView>(R.id.sysMotion).text = motorSpeedName(cfg.motor)
         pageSys.findViewById<TextView>(R.id.sysMainFw).text =
             hbFirmware ?: "V${mainFw.joinToString(".")}（2026-09-10）"
         pageSys.findViewById<TextView>(R.id.sysDetFw).text = "V${detFw.joinToString(".")}"
         hbLink?.let { pageSys.findViewById<TextView>(R.id.sysLink).text = it }
     }
+
+    /** 电机速度序号 → 显示名（与 R.array.motor_speed_options 顺序一致） */
+    private fun motorSpeedName(level: Int): String =
+        root.context.resources.getStringArray(R.array.motor_speed_options)[level.coerceIn(0, 2)]
 
     private fun voltageOptionsIndex(level: String): Int {
         val options = root.context.resources.getStringArray(R.array.voltage_options)

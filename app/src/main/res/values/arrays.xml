@@ -15,4 +15,11 @@
         <item>DC ±800kV</item>
         <item>DC ±1100kV</item>
     </string-array>
+
+    <!-- 电机行走速度档（序号即协议 0x05 Byte3 速度值：0低/1中/2高） -->
+    <string-array name="motor_speed_options">
+        <item>低速</item>
+        <item>中速</item>
+        <item>高速</item>
+    </string-array>
 </resources>

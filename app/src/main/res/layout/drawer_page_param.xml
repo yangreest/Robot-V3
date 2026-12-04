@@ -235,39 +235,22 @@
             android:textColor="@color/dt_txt2"
             android:textSize="12sp" />
 
-        <LinearLayout
+        <!-- 电机行走速度（下拉选档，序号即协议速度值） -->
+        <Spinner
+            android:id="@+id/fMotor"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            android:layout_height="40dp"
             android:layout_marginBottom="14dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:background="@drawable/bg_field_input"
+            android:entries="@array/motor_speed_options"
+            android:popupBackground="@color/dt_dark_input" />
 
-            <SeekBar
-                android:id="@+id/fMotor"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:max="36"
-                android:progress="12"
-                android:progressTint="@color/dt_green"
-                android:thumbTint="@color/dt_green" />
-
-            <TextView
-                android:id="@+id/fMotorV"
-                android:layout_width="70dp"
-                android:layout_height="wrap_content"
-                android:gravity="end"
-                android:text="80 mm/s"
-                android:textColor="@color/dt_green"
-                android:textSize="14sp" />
-        </LinearLayout>
-
-        <!-- 探针伸出速度 -->
+        <!-- 探针速度（伸出/复位共用） -->
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="6dp"
-            android:text="探针伸出速度"
+            android:text="探针速度"
             android:textColor="@color/dt_txt2"
             android:textSize="12sp" />
 
@@ -279,7 +262,7 @@
             android:orientation="horizontal">
 
             <SeekBar
-                android:id="@+id/fExt"
+                android:id="@+id/fProbe"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
@@ -289,47 +272,11 @@
                 android:thumbTint="@color/dt_green" />
 
             <TextView
-                android:id="@+id/fExtV"
+                android:id="@+id/fProbeV"
                 android:layout_width="70dp"
                 android:layout_height="wrap_content"
                 android:gravity="end"
                 android:text="35 mm/s"
-                android:textColor="@color/dt_green"
-                android:textSize="14sp" />
-        </LinearLayout>
-
-        <!-- 探针复位速度 -->
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="6dp"
-            android:text="探针复位速度"
-            android:textColor="@color/dt_txt2"
-            android:textSize="12sp" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="14dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <SeekBar
-                android:id="@+id/fRet"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:max="95"
-                android:progress="45"
-                android:progressTint="@color/dt_green"
-                android:thumbTint="@color/dt_green" />
-
-            <TextView
-                android:id="@+id/fRetV"
-                android:layout_width="70dp"
-                android:layout_height="wrap_content"
-                android:gravity="end"
-                android:text="50 mm/s"
                 android:textColor="@color/dt_green"
                 android:textSize="14sp" />
         </LinearLayout>
