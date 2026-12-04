@@ -245,6 +245,58 @@
             android:entries="@array/motor_speed_options"
             android:popupBackground="@color/dt_dark_input" />
 
+        <!-- 自动行走继续行走时间（0x18，首次运动时下发） -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="6dp"
+            android:text="激光触发后继续行走时间（ms，0=触发即停）"
+            android:textColor="@color/dt_txt2"
+            android:textSize="12sp" />
+
+        <EditText
+            android:id="@+id/fWalkContinue"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="14dp"
+            android:background="@drawable/bg_field_input"
+            android:importantForAutofill="no"
+            android:inputType="number"
+            android:maxLines="1"
+            android:paddingStart="12dp"
+            android:paddingTop="9dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="9dp"
+            android:text="1000"
+            android:textColor="@color/white"
+            android:textSize="14sp" />
+
+        <!-- 自动行走超时退出时间（0x18，首次运动时下发） -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="6dp"
+            android:text="自动行走超时退出时间（ms，0=不超时退出）"
+            android:textColor="@color/dt_txt2"
+            android:textSize="12sp" />
+
+        <EditText
+            android:id="@+id/fWalkTimeout"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="14dp"
+            android:background="@drawable/bg_field_input"
+            android:importantForAutofill="no"
+            android:inputType="number"
+            android:maxLines="1"
+            android:paddingStart="12dp"
+            android:paddingTop="9dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="9dp"
+            android:text="6000"
+            android:textColor="@color/white"
+            android:textSize="14sp" />
+
         <!-- 探针速度（伸出/复位共用） -->
         <TextView
             android:layout_width="wrap_content"

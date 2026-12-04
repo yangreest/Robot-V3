@@ -83,11 +83,10 @@ class DetectMainActivity : AppCompatActivity(),
         // 拨轮按住期间连续调速的步进间隔 ms
         private const val SPEED_STEP_INTERVAL_MS = 500L
 
-        // 自动行走参数（0x18，uint16 ms）：激光触发后继续行走 / 超时退出
-        private const val AUTO_WALK_CONTINUE_MS = 1000
-        private const val AUTO_WALK_TIMEOUT_MS = 6000
-        // 上位机侧到位等待超时（略大于固件超时退出，留余量）
-        private const val AUTO_WALK_ARRIVE_TIMEOUT_MS = 8000L
+        // 自动行走参数（0x18）已入配置（walkContinue/walkTimeout），首次运动时下发
+        // 上位机侧到位等待在固件超时退出之上留的余量；超时=0（不超时退出）时用固定兜底
+        private const val AUTO_WALK_ARRIVE_MARGIN_MS = 2000L
+        private const val AUTO_WALK_NO_TIMEOUT_FALLBACK_MS = 30000L
         // 心跳行走电机状态 7 = 自动行走到位
         private const val WALK_STATUS_ARRIVED = 7
 
@@ -150,7 +149,7 @@ class DetectMainActivity : AppCompatActivity(),
     private val autoWalkTimeout = Runnable {
         if (autoArrivalPending != null) {
             autoArrivalPending = null
-            flowPanel.mark(FlowPanel.WALK_ARRIVE, FlowPanel.State.FAILED, "8s 超时")
+            flowPanel.mark(FlowPanel.WALK_ARRIVE, FlowPanel.State.FAILED, "超时未到位")
             robotLink.send(WHSDControlBoardProtocol.motorRun(
                 WHSDControlBoardProtocol.MOTOR_GROUP_WALKING,
                 HORIZONTAL_MOTOR_ENABLE,
@@ -174,10 +173,11 @@ class DetectMainActivity : AppCompatActivity(),
             autoArrivalPending = onArrived
             if (!autoWalkConfigured) {
                 robotLink.send(WHSDControlBoardProtocol.writeAutoWalkConfig(
-                    AUTO_WALK_CONTINUE_MS, AUTO_WALK_TIMEOUT_MS
+                    config.walkContinue, config.walkTimeout
                 ))
                 autoWalkConfigured = true
-                flowPanel.mark(FlowPanel.WALK_CFG, FlowPanel.State.DONE, "1000/6000ms")
+                flowPanel.mark(FlowPanel.WALK_CFG, FlowPanel.State.DONE,
+                    "${config.walkContinue}/${config.walkTimeout}ms")
             }
             flowPanel.mark(FlowPanel.WALK, FlowPanel.State.RUNNING, "动作4")
             val sent = robotLink.send(WHSDControlBoardProtocol.motorRun(
@@ -188,7 +188,7 @@ class DetectMainActivity : AppCompatActivity(),
             ))
             if (sent) horizontalAction = WHSDControlBoardProtocol.MOTOR_ACTION_AUTO_WALK
             handler.removeCallbacks(autoWalkTimeout)
-            handler.postDelayed(autoWalkTimeout, AUTO_WALK_ARRIVE_TIMEOUT_MS)
+            handler.postDelayed(autoWalkTimeout, autoWalkArriveWaitMs())
         }
 
         override fun cancel() {
@@ -1035,11 +1035,12 @@ class DetectMainActivity : AppCompatActivity(),
                     flowPanel.beginWalk()
                     if (!autoWalkConfigured) {
                         robotLink.send(WHSDControlBoardProtocol.writeAutoWalkConfig(
-                            AUTO_WALK_CONTINUE_MS, AUTO_WALK_TIMEOUT_MS
+                            config.walkContinue, config.walkTimeout
                         ))
                         autoWalkConfigured = true
                     }
-                    flowPanel.mark(FlowPanel.WALK_CFG, FlowPanel.State.DONE, "1000/6000ms")
+                    flowPanel.mark(FlowPanel.WALK_CFG, FlowPanel.State.DONE,
+                        "${config.walkContinue}/${config.walkTimeout}ms")
                     flowPanel.mark(FlowPanel.WALK, FlowPanel.State.RUNNING, "动作4")
                     flowPanel.mark(FlowPanel.WALKING, FlowPanel.State.RUNNING, "等待心跳")
                 }
@@ -1055,6 +1056,11 @@ class DetectMainActivity : AppCompatActivity(),
             }
         }
     }
+
+    /** 上位机侧到位等待超时：固件超时退出（配置）+ 余量；超时=0（不超时退出）时用固定兜底 */
+    private fun autoWalkArriveWaitMs(): Long =
+        if (config.walkTimeout > 0) config.walkTimeout + AUTO_WALK_ARRIVE_MARGIN_MS
+        else AUTO_WALK_NO_TIMEOUT_FALLBACK_MS
 
     /** 独立自动行走流程收尾：停止行走步骤置完成并标注原因 */
     private fun finishWalkFlow(reason: String) {
@@ -1271,6 +1277,8 @@ class DetectMainActivity : AppCompatActivity(),
         configStore.save(cfg)
         // 下拉框改档后立即生效：后续行走指令按新序号配速，拨轮继续在其上微调
         motorSpeed = cfg.motor
+        // 行走参数可能已改：重置下发标志，下次自动行走首次运动时重发 0x18
+        autoWalkConfigured = false
         engine.updateConfig(cfg)
         updateTopInfo()
         updateModeButton()

@@ -264,6 +264,11 @@ class DrawerController(
         cfg.bitrate = segSelectedText(pageParam.findViewById(R.id.segBitrate))?.substring(0, 1)
             ?: cfg.bitrate
         cfg.motor = pageParam.findViewById<Spinner>(R.id.fMotor).selectedItemPosition
+        // 自动行走参数（0x18 uint16 ms）：非法/空输入保留原值
+        cfg.walkContinue = pageParam.findViewById<EditText>(R.id.fWalkContinue).text.toString()
+            .toIntOrNull()?.coerceIn(0, 65535) ?: cfg.walkContinue
+        cfg.walkTimeout = pageParam.findViewById<EditText>(R.id.fWalkTimeout).text.toString()
+            .toIntOrNull()?.coerceIn(0, 65535) ?: cfg.walkTimeout
         cfg.probe = pageParam.findViewById<SeekBar>(R.id.fProbe).progress + 5
         // 探针位置角度：非法/空输入保留原值，有效值限幅 0~200
         cfg.servoInner = pageParam.findViewById<EditText>(R.id.fServoInner).text.toString()
@@ -275,8 +280,8 @@ class DrawerController(
         callback.onConfigSaved(cfg, false)
         close()
         callback.showToast(
-            "参数已下发：电机 ${motorSpeedName(cfg.motor)} · 探针 ${cfg.probe}mm/s · " +
-                    "角度 内${cfg.servoInner}/外${cfg.servoOuter}/复${cfg.servoReset}°"
+            "参数已下发：电机 ${motorSpeedName(cfg.motor)} · 行走 ${cfg.walkContinue}/${cfg.walkTimeout}ms · " +
+                    "探针 ${cfg.probe}mm/s · 角度 内${cfg.servoInner}/外${cfg.servoOuter}/复${cfg.servoReset}°"
         )
     }
 
@@ -419,6 +424,8 @@ class DrawerController(
             else -> "中"
         })
         pageParam.findViewById<Spinner>(R.id.fMotor).setSelection(cfg.motor.coerceIn(0, 2))
+        pageParam.findViewById<EditText>(R.id.fWalkContinue).setText(cfg.walkContinue.toString())
+        pageParam.findViewById<EditText>(R.id.fWalkTimeout).setText(cfg.walkTimeout.toString())
         val fProbe = pageParam.findViewById<SeekBar>(R.id.fProbe)
         fProbe.progress = (cfg.probe - 5).coerceIn(0, 75)
         pageParam.findViewById<TextView>(R.id.fProbeV).text = "${cfg.probe} mm/s"

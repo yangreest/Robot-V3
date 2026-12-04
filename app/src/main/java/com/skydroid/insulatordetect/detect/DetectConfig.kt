@@ -24,6 +24,8 @@ data class DetectConfig(
     var retest: Int = 2,                 // 报警片自动复测次数
     var bitrate: String = "中",          // 图传码率：低/中/高
     var motor: Int = 1,                  // 电机行走速度序号：0低/1中/2高（即协议 0x05 Byte3 速度档）
+    var walkContinue: Int = 1000,        // 自动行走激光触发后继续行走时间 ms（0x18，0=触发即停）
+    var walkTimeout: Int = 6000,         // 自动行走超时退出时间 ms（0x18，0=不超时退出）
     var probe: Int = 35,                 // 探针速度 mm/s（伸出/复位共用，随角度经 0x05 扩展帧下发）
     // 探针位置角度（°，限幅 0~230），L1/L2/R1 按对应值控制舵机
     var servoInner: Int = 90,            // 内测位置
