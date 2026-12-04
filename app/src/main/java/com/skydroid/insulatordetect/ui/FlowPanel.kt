@@ -41,9 +41,18 @@ class FlowPanel(private val root: View) {
     /** 重建步骤列表（开始检测 / 自动模式推进到新片时调用） */
     fun begin(manual: Boolean, pieceLabel: String) {
         tvPiece.text = (if (manual) "手动" else "自动") + " · " + pieceLabel
+        rebuild(if (manual) MANUAL_STEPS else AUTO_STEPS)
+    }
+
+    /** 独立自动行走流程（手柄摇杆回中触发，非检测驱动） */
+    fun beginWalk() {
+        tvPiece.text = "自动行走"
+        rebuild(WALK_STEPS)
+    }
+
+    private fun rebuild(steps: List<Pair<String, String>>) {
         container.removeAllViews()
         rows.clear()
-        val steps = if (manual) MANUAL_STEPS else AUTO_STEPS
         steps.forEach { (id, name) ->
             val row = buildRow(name)
             container.addView(row.first)
@@ -147,6 +156,8 @@ class FlowPanel(private val root: View) {
         const val JUDGE = "judge"
         const val PROBE_RESET = "probeReset"
         const val NEXT = "next"
+        const val WALKING = "walking"
+        const val WALK_STOP = "walkStop"
 
         private val MANUAL_STEPS = listOf(
             START to "触发测量",
@@ -170,6 +181,15 @@ class FlowPanel(private val root: View) {
             JUDGE to "判定显示",
             PROBE_RESET to "探针复位",
             NEXT to "推进下一片"
+        )
+
+        private val WALK_STEPS = listOf(
+            START to "触发自动行走",
+            WALK_CFG to "行走配置（0x18）",
+            WALK to "启动行走（0x05 动作4）",
+            WALKING to "行走中（心跳状态）",
+            WALK_ARRIVE to "到位（状态7）",
+            WALK_STOP to "停止行走"
         )
     }
 }

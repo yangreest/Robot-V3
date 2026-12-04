@@ -339,7 +339,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="6dp"
-            android:text="探针内测角度（°，0~180）"
+            android:text="探针内测角度（°，0~200）"
             android:textColor="@color/dt_txt2"
             android:textSize="12sp" />
 
@@ -365,7 +365,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="6dp"
-            android:text="探针外侧角度（°，0~180）"
+            android:text="探针外侧角度（°，0~200）"
             android:textColor="@color/dt_txt2"
             android:textSize="12sp" />
 
@@ -391,7 +391,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="6dp"
-            android:text="探针复位角度（°，0~180）"
+            android:text="探针复位角度（°，0~200）"
             android:textColor="@color/dt_txt2"
             android:textSize="12sp" />
 

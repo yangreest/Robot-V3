@@ -87,7 +87,7 @@ public class WHSDControlBoardProtocol {
     /** 自动行走（仅行走电机，单方向） */
     public static final int MOTOR_ACTION_AUTO_WALK = 0x04;
 
-    // ==================== 速度（0x05 Byte3，舵机组时为角度0~180） ====================
+    // ==================== 速度（0x05 Byte3，舵机组时为角度0~200） ====================
     public static final int SPEED_LOW = 0x00;
     public static final int SPEED_MID = 0x01;
     public static final int SPEED_HIGH = 0x02;
@@ -351,7 +351,7 @@ public class WHSDControlBoardProtocol {
      * @param group 电机组，见 MOTOR_GROUP_*
      * @param enable 使能位图，bit0~bit7 对应组内 1~8 号电机
      * @param action 动作，见 MOTOR_ACTION_*
-     * @param speedOrAngle 普通电机为速度档（SPEED_*）；舵机/旋转电机为角度 0~180
+     * @param speedOrAngle 普通电机为速度档（SPEED_*）；舵机/旋转电机为角度 0~200
      */
     public static byte[] motorRun(int group, int enable, int action, int speedOrAngle) {
         return buildFrame(CMD_MOTOR_RUN, (byte) group, (byte) enable, (byte) action, (byte) speedOrAngle);

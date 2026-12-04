@@ -382,6 +382,8 @@ class DetectMainActivity : AppCompatActivity(),
     private lateinit var flowPanel: FlowPanel
     /** 流程浮窗当前展示的片下标（自动模式逐片重建步骤列表） */
     private var flowPiece = -1
+    /** 独立自动行走流程进行中（手柄摇杆回中触发，非检测驱动） */
+    private var rcWalkFlowActive = false
 
     /* ==================== 动画/状态 ==================== */
     private var dotAnimator: ObjectAnimator? = null
@@ -1021,6 +1023,25 @@ class DetectMainActivity : AppCompatActivity(),
         // 未连接或写入失败时不缓存动作，后续通道变化还会重新尝试发送
         if (sent) {
             horizontalAction = action
+            if (action == WHSDControlBoardProtocol.MOTOR_ACTION_AUTO_WALK) {
+                // 独立自动行走（非检测驱动）：启动步骤列表，首次补发 0x18 配置
+                if (!engine.running) {
+                    rcWalkFlowActive = true
+                    flowPanel.beginWalk()
+                    if (!autoWalkConfigured) {
+                        robotLink.send(WHSDControlBoardProtocol.writeAutoWalkConfig(
+                            AUTO_WALK_CONTINUE_MS, AUTO_WALK_TIMEOUT_MS
+                        ))
+                        autoWalkConfigured = true
+                    }
+                    flowPanel.mark(FlowPanel.WALK_CFG, FlowPanel.State.DONE, "1000/6000ms")
+                    flowPanel.mark(FlowPanel.WALK, FlowPanel.State.RUNNING, "动作4")
+                    flowPanel.mark(FlowPanel.WALKING, FlowPanel.State.RUNNING, "等待心跳")
+                }
+            } else if (rcWalkFlowActive) {
+                // 摇杆介入/回中停止：收尾独立行走流程
+                finishWalkFlow(if (action == WHSDControlBoardProtocol.MOTOR_ACTION_STOP) "已停止" else "手动介入")
+            }
             // 记录上一次运动的电机（停止不算），供拨轮调速按新速度重发
             if (action != WHSDControlBoardProtocol.MOTOR_ACTION_STOP) {
                 lastMotorGroup = WHSDControlBoardProtocol.MOTOR_GROUP_WALKING
@@ -1028,6 +1049,19 @@ class DetectMainActivity : AppCompatActivity(),
                 lastMotorAction = action
             }
         }
+    }
+
+    /** 独立自动行走流程收尾：停止行走步骤置完成并标注原因 */
+    private fun finishWalkFlow(reason: String) {
+        rcWalkFlowActive = false
+        flowPanel.mark(FlowPanel.WALK_STOP, FlowPanel.State.DONE, reason)
+    }
+
+    /** 行走电机心跳状态码 → 显示文本（协议 3bit 状态） */
+    private fun walkStatusText(status: Int): String = when (status) {
+        0 -> "停止"; 1 -> "右运行"; 2 -> "左运行"; 3 -> "刹车"
+        4 -> "故障"; 5 -> "右限位"; 6 -> "左限位"; 7 -> "自动行走到位"
+        else -> "未知"
     }
 
     /** 舵机按角度定位（0x05 Byte3 为角度而非速度），不参与拨轮调速 */
@@ -1052,6 +1086,7 @@ class DetectMainActivity : AppCompatActivity(),
             return
         }
         // 检测开启帧（0x11）由真实数据源在每片 measure 时下发，此处不重复发送
+        rcWalkFlowActive = false
         flowPiece = engine.cur
         // 已测完时 cur 越界，引擎会先重建片列表，此处标签兜底
         val label = if (engine.cur < engine.pieces.size) engine.pieceName(engine.cur) else "第 1 片"
@@ -1062,6 +1097,7 @@ class DetectMainActivity : AppCompatActivity(),
     /** 数传重连、退出页面和急停共用：停止检测、传感器、射线机和全部电机 */
     private fun stopDetectionAndRobot() {
         rcAutoWalkEnabled = false
+        rcWalkFlowActive = false
         robotLink.send(WHSDControlBoardProtocol.stopXRay())
         robotLink.send(WHSDControlBoardProtocol.sensorStopDetect(0))
         val stopped = robotLink.send(WHSDControlBoardProtocol.motorRun(
@@ -1096,6 +1132,7 @@ class DetectMainActivity : AppCompatActivity(),
                 stopDetectionAndRobot()
             } else {
                 rcAutoWalkEnabled = false
+                rcWalkFlowActive = false
                 horizontalAction = null
                 autoWalkConfigured = false
                 autoArrivalPending = null
@@ -1129,6 +1166,11 @@ class DetectMainActivity : AppCompatActivity(),
             )
             // 总电源继电器状态同步（与定位键缓存一致）
             lastRcRelayOn = hb.mainPower == 1
+            // 独立自动行走：心跳状态实时刷新步骤明细
+            if (rcWalkFlowActive) {
+                val st = hb.walkingMotors[0].status
+                flowPanel.mark(FlowPanel.WALKING, FlowPanel.State.RUNNING, walkStatusText(st))
+            }
             // 自动行走到位识别
             handleAutoWalkArrival(hb)
         }
@@ -1139,6 +1181,20 @@ class DetectMainActivity : AppCompatActivity(),
         val status = hb.walkingMotors[0].status
         val prev = lastWalkingStatus
         lastWalkingStatus = status
+        if (status == WALK_STATUS_ARRIVED && prev != WALK_STATUS_ARRIVED) {
+            // 独立自动行走到位：固件自停，收尾步骤列表
+            if (rcWalkFlowActive) {
+                flowPanel.mark(FlowPanel.WALK_ARRIVE, FlowPanel.State.DONE, "到位")
+                finishWalkFlow("到位停止")
+            }
+        }
+        // 独立行走：固件超时退出/故障停车（运行中→停止/刹车/故障，无到位）也收尾
+        if (rcWalkFlowActive && (prev == 1 || prev == 2) &&
+            (status == 0 || status == 3 || status == 4)
+        ) {
+            flowPanel.mark(FlowPanel.WALK_ARRIVE, FlowPanel.State.FAILED, "未到位")
+            finishWalkFlow(if (status == 4) "故障停止" else "固件退出")
+        }
         val pending = autoArrivalPending ?: return
         if (status == WALK_STATUS_ARRIVED && prev != WALK_STATUS_ARRIVED) {
             autoArrivalPending = null

@@ -26,7 +26,7 @@ data class DetectConfig(
     var motor: Int = 80,                 // 电机行走速度 mm/s
     var ext: Int = 35,                   // 探针伸出速度 mm/s
     var ret: Int = 50,                   // 探针复位速度 mm/s
-    // 探针位置角度（°，协议规定 0~180），L1/L2/R1 按对应值控制舵机
+    // 探针位置角度（°，限幅 0~200），L1/L2/R1 按对应值控制舵机
     var servoInner: Int = 90,            // 内测位置
     var servoOuter: Int = 180,           // 外侧位置
     var servoReset: Int = 0,             // 复位位置

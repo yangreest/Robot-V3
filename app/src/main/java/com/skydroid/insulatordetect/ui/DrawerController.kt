@@ -273,13 +273,13 @@ class DrawerController(
         cfg.motor = pageParam.findViewById<SeekBar>(R.id.fMotor).progress * 5 + 20
         cfg.ext = pageParam.findViewById<SeekBar>(R.id.fExt).progress + 5
         cfg.ret = pageParam.findViewById<SeekBar>(R.id.fRet).progress + 5
-        // 探针位置角度：非法/空输入保留原值，有效值限幅 0~180（协议规定）
+        // 探针位置角度：非法/空输入保留原值，有效值限幅 0~200
         cfg.servoInner = pageParam.findViewById<EditText>(R.id.fServoInner).text.toString()
-            .toIntOrNull()?.coerceIn(0, 180) ?: cfg.servoInner
+            .toIntOrNull()?.coerceIn(0, 200) ?: cfg.servoInner
         cfg.servoOuter = pageParam.findViewById<EditText>(R.id.fServoOuter).text.toString()
-            .toIntOrNull()?.coerceIn(0, 180) ?: cfg.servoOuter
+            .toIntOrNull()?.coerceIn(0, 200) ?: cfg.servoOuter
         cfg.servoReset = pageParam.findViewById<EditText>(R.id.fServoReset).text.toString()
-            .toIntOrNull()?.coerceIn(0, 180) ?: cfg.servoReset
+            .toIntOrNull()?.coerceIn(0, 200) ?: cfg.servoReset
         callback.onConfigSaved(cfg, false)
         close()
         callback.showToast(
