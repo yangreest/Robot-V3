@@ -8,3 +8,6 @@
 .externalNativeBuild
 .cxx
 local.properties
+app/release/*.apk
+app/release/*.aab
+app/release/*.json
