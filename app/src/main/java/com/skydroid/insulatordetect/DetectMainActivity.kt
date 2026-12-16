@@ -96,6 +96,9 @@ class DetectMainActivity : AppCompatActivity(),
         private const val MEDIA_DIRECTORY = "InsulatorRobot"
         private const val ACTION_CAPTURE = 1
         private const val ACTION_RECORD = 2
+
+        // 模拟测量：冲击触发到出结果的延迟 ms
+        private const val SIM_RESULT_DELAY_MS = 600L
     }
 
     /* ==================== 配置与引擎 ==================== */
@@ -726,6 +729,19 @@ class DetectMainActivity : AppCompatActivity(),
         btnRec.setOnClickListener { toggleRecord() }
         btnEstop.setOnClickListener { emergencyStopAll() }
         findViewById<View>(R.id.btnShot).setOnClickListener { takePicture() }
+        findViewById<View>(R.id.btnCurveSim).setOnClickListener { simulateCurveResult() }
+    }
+
+    /**
+     * 模拟一次测量结果：随机生成阻值（合格/零值各半）并绘制配套曲线。
+     * 仅用于验证曲线显示，不写入检测数据、不影响检测流程。
+     */
+    private fun simulateCurveResult() {
+        val th = config.th.coerceAtLeast(1)
+        val qualified = (0..1).random() == 1
+        val value = if (qualified) th + (0..th * 3).random() else (0 until th).random()
+        curveView.firePulse(config.kv)
+        handler.postDelayed({ curveView.showResult(value, th) }, SIM_RESULT_DELAY_MS)
     }
 
     // =========================================================================
@@ -737,6 +753,8 @@ class DetectMainActivity : AppCompatActivity(),
             adapter.setDualMode(config.isDual)
             applyDualLayout()
             adapter.notifyDataSetChanged()
+            // 新一串开始：曲线回到参考波形
+            curveView.reset()
         }
     }
 
@@ -816,6 +834,17 @@ class DetectMainActivity : AppCompatActivity(),
 
     override fun onPulse(kv: Int) {
         runOnUiThread { curveView.firePulse(kv) }
+    }
+
+    /** 测量结束：按实测阻值生成配套高压冲击曲线（合格实线 / 零值虚线） */
+    override fun onCurveResult(valueMohm: Int?, thresholdMohm: Int) {
+        runOnUiThread {
+            if (valueMohm == null) {
+                curveView.showNoData()
+            } else {
+                curveView.showResult(valueMohm, thresholdMohm)
+            }
+        }
     }
 
     override fun onProbeState(extending: Boolean) {

@@ -121,6 +121,12 @@ class DetectionEngine(private var config: DetectConfig) {
         /** 触发高压冲击曲线（对应 firePulse） */
         fun onPulse(kv: Int)
 
+        /**
+         * 测量结束，按实测阻值生成配套高压冲击曲线；
+         * valueMohm 为 null 表示测量超时/失败，此时只显示参考波形
+         */
+        fun onCurveResult(valueMohm: Int?, thresholdMohm: Int)
+
         /** 探针状态文本与颜色（true 表示伸出·接触琥珀色，false 表示复位绿色） */
         fun onProbeState(extending: Boolean)
 
@@ -346,6 +352,7 @@ class DetectionEngine(private var config: DetectConfig) {
             // 测量超时/失败：不判定劣化，复位该片并停止
             if (value == null) {
                 fireFlow("measure", 3, "8s 未收到 X 值")
+                listener?.onCurveResult(null, config.th)
                 pieces[index].state = Piece.STATE_IDLE
                 listener?.onPiecesChanged(listOf(index))
                 resetProbe()
@@ -356,6 +363,7 @@ class DetectionEngine(private var config: DetectConfig) {
             val fail = value < config.th
             fireFlow("data", 2, "$value MΩ")
             fireFlow("judge", 2, if (fail) "劣化" else "合格")
+            listener?.onCurveResult(value, config.th)
             pieces[index].state = if (fail) Piece.STATE_BAD else Piece.STATE_OK
             pieces[index].value = value
             if (fail) {
