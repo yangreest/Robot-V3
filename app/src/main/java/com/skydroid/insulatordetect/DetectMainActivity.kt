@@ -45,6 +45,7 @@ import com.skydroid.insulatordetect.detect.Piece
 import com.skydroid.insulatordetect.detect.RobotDataSource
 import com.skydroid.insulatordetect.detect.RobotLink
 import com.skydroid.insulatordetect.protocol.DeviceHeartBeat
+import com.skydroid.insulatordetect.protocol.OtaSession
 import com.skydroid.insulatordetect.protocol.WHSDControlBoardProtocol
 import com.skydroid.insulatordetect.rc.RCInputMonitor
 import com.skydroid.insulatordetect.ui.BatteryView
@@ -106,6 +107,30 @@ class DetectMainActivity : AppCompatActivity(),
     private lateinit var config: DetectConfig
     private lateinit var engine: DetectionEngine
     private val robotLink = RobotLink()
+
+    /* ==================== 固件升级（OTA） ==================== */
+    /** 真实 OTA 会话：0x0A 进入 → 0x0B 逐包 → 0x0C 退出（协议 3.11~3.13） */
+    private var otaSession: OtaSession? = null
+    /** 待升级目标：true 检测模块（0x01 经主控板转发），false 主控板（0x00） */
+    private var pendingOtaDet = false
+
+    /** 在本地选择固件文件（SAF），选中后按协议执行真实 OTA */
+    private val otaFilePicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val det = pendingOtaDet
+        if (uri == null) {
+            drawerController.setOtaProgress(det, "", 0, false)
+            return@registerForActivityResult
+        }
+        val bytes = runCatching {
+            contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        }.getOrNull()
+        if (bytes == null || bytes.isEmpty()) {
+            drawerController.setOtaProgress(det, "", 0, false)
+            showToast("固件文件读取失败")
+            return@registerForActivityResult
+        }
+        startOta(bytes, det)
+    }
 
     /** 遥控器连接状态（由 SDK 回调维护） */
     private var rcConnected = false
@@ -1135,6 +1160,8 @@ class DetectMainActivity : AppCompatActivity(),
                 lastWalkingStatus = -1
                 handler.removeCallbacks(autoWalkTimeout)
                 engine.stopRun(false)
+                // 升级中途断链：发 0x0C 退出 OTA 并结束会话
+                otaSession?.abort("数传链路断开")
             }
             drawerController.setSysInfo(if (connected) "已连接" else "已断开", null)
         }
@@ -1231,6 +1258,21 @@ class DetectMainActivity : AppCompatActivity(),
         Log.d(TAG, "自动行走配置应答 sub=${ans.subCmd} ok=${ans.isSuccess} continue=${ans.continueWalkMs} timeout=${ans.timeoutExitMs}")
     }
 
+    /** 0x0A 进入 OTA 应答：0失败 1成功(继续心跳) 2成功(暂停心跳) */
+    override fun onOtaEnterAck(result: Int) {
+        otaSession?.onEnterAck(result)
+    }
+
+    /** 0x0B OTA 单包应答：仅当序号与当前包一致才推进下一包 */
+    override fun onOtaPackAck(result: Int, packIndex: Long) {
+        otaSession?.onPackAck(result, packIndex)
+    }
+
+    /** 0x0C 退出 OTA 应答：0升级失败 1升级成功 */
+    override fun onOtaExitAck(result: Int) {
+        otaSession?.onExitAck(result)
+    }
+
     // =========================================================================
     //  DrawerController.Callback
     // =========================================================================
@@ -1274,14 +1316,67 @@ class DetectMainActivity : AppCompatActivity(),
         ReportDialogFragment().show(supportFragmentManager, ReportDialogFragment.TAG)
     }
 
-    override fun onOtaFinished(module: String, version: String) {
-        Log.i(TAG, "OTA 完成: $module → $version")
+    override fun onOtaRequest(det: Boolean) {
+        if (otaSession?.isActive == true) {
+            showToast("已有固件升级进行中")
+            return
+        }
+        if (!robotLink.isConnected) {
+            showToast("数传未连接，无法升级固件")
+            return
+        }
+        pendingOtaDet = det
+        // 升级期间停掉检测与全部电机，避免与固件写入抢占链路
+        stopDetectionAndRobot()
+        drawerController.setOtaProgress(det, "请选择本地固件文件…", 0, true)
+        otaFilePicker.launch("*/*")
+    }
+
+    /**
+     * 按协议执行真实 OTA：检测模块走 0x01（经主控板转发升级检测模块），主控板走 0x00。
+     * 固件按 128B 分包逐包下发，全部确认后发 0x0C 并等待升级结果。
+     */
+    private fun startOta(firmware: ByteArray, det: Boolean) {
+        val name = if (det) "检测模块" else "主控模块"
+        val target = if (det) WHSDControlBoardProtocol.OTA_TARGET_DETECT
+        else WHSDControlBoardProtocol.OTA_TARGET_MAIN
+        val session = OtaSession { frame -> robotLink.send(frame) }
+        otaSession = session
+        val started = session.start(firmware, target, object : OtaSession.Callback {
+            override fun onProgress(state: Int, sentPacks: Int, totalPacks: Int, message: String) {
+                val percent = if (totalPacks > 0) sentPacks * 100 / totalPacks else 0
+                runOnUiThread { drawerController.setOtaProgress(det, "$name $message", percent, true) }
+            }
+
+            override fun onFinished(success: Boolean, message: String) {
+                runOnUiThread {
+                    // 模块应答 0x02 时协议层会暂停心跳应答，升级结束（含失败/中止）后必须恢复
+                    robotLink.resumeHeartbeat()
+                    drawerController.setOtaProgress(
+                        det,
+                        "$name 升级${if (success) "成功" else "失败"}",
+                        if (success) 100 else 0,
+                        false
+                    )
+                    showToast(
+                        if (success) "$name 固件升级成功，设备将自动重启生效"
+                        else "$name 固件升级失败：$message"
+                    )
+                }
+            }
+        })
+        if (!started) {
+            otaSession = null
+            drawerController.setOtaProgress(det, "", 0, false)
+            showToast("升级任务启动失败")
+        }
     }
 
     override fun onSdkDebugClick() {
         if (linkReleasedForDebug) return
         // 调试页会占用同一数传通道：先全停，留出短时间让 SDK 队列发出，再释放链路
         linkReleasedForDebug = true
+        otaSession?.abort("进入调试页，升级已中止")
         stopDetectionAndRobot()
         handler.postDelayed({
             robotLink.disconnect()
@@ -1641,6 +1736,9 @@ class DetectMainActivity : AppCompatActivity(),
 
         // 抽屉
         drawerController.destroy()
+
+        // 固件升级会话
+        otaSession?.release()
 
         // RC 按键采集
         rcMonitor.stop()

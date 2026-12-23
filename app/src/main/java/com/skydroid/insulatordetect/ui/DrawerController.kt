@@ -16,7 +16,6 @@ import androidx.viewpager.widget.PagerAdapter
 import androidx.viewpager.widget.ViewPager
 import com.skydroid.insulatordetect.R
 import com.skydroid.insulatordetect.detect.DetectConfig
-import kotlin.random.Random
 
 /**
  * 右侧设置抽屉控制器（对应 HTML .drawer：线路设置/参数配置/系统信息 三页 + 竖排 Tab）
@@ -43,8 +42,8 @@ class DrawerController(
 
         fun openReport()
 
-        /** OTA 完成后回写系统信息页固件版本 */
-        fun onOtaFinished(module: String, version: String)
+        /** 用户点击固件升级：宿主负责选择本地固件文件并按协议（0x0A~0x0C）执行真实 OTA */
+        fun onOtaRequest(det: Boolean)
 
         fun onSdkDebugClick()
     }
@@ -68,8 +67,10 @@ class DrawerController(
     // 固件版本（对应 HTML fw = {det:[2,4,2], main:[3,1,0]}）
     private val detFw = intArrayOf(2, 4, 2)
     private val mainFw = intArrayOf(3, 1, 0)
-    private var otaDetBusy = false
-    private var otaMainBusy = false
+    /** 固件升级进行中（由宿主按真实 OTA 状态回写，期间禁止重复点击） */
+    private var otaBusy = false
+    /** 升级按钮默认文案（升级结束后恢复） */
+    private val otaDefaultText = mutableMapOf(true to "", false to "")
 
     // 机器人心跳实时信息（收到心跳后覆盖演示默认值）
     private var hbFirmware: String? = null
@@ -250,8 +251,15 @@ class DrawerController(
         pageParam.findViewById<View>(R.id.btnApplyRbtIp).setOnClickListener { applyRobotIp() }
         pageParam.findViewById<View>(R.id.btnApplyCamUrl).setOnClickListener { applyCamUrl() }
 
-        pageParam.findViewById<View>(R.id.btnOtaDet).setOnClickListener { runOta(det = true) }
-        pageParam.findViewById<View>(R.id.btnOtaMain).setOnClickListener { runOta(det = false) }
+        val btnOtaDet = pageParam.findViewById<TextView>(R.id.btnOtaDet)
+        val btnOtaMain = pageParam.findViewById<TextView>(R.id.btnOtaMain)
+        otaDefaultText[true] = btnOtaDet.text.toString()
+        otaDefaultText[false] = btnOtaMain.text.toString()
+        btnOtaDet.setOnClickListener { requestOta(det = true) }
+        btnOtaMain.setOnClickListener { requestOta(det = false) }
+        // 进度条仅在真实 OTA 进行中显示
+        pageParam.findViewById<ProgressBar>(R.id.progDet).visibility = View.GONE
+        pageParam.findViewById<ProgressBar>(R.id.progMain).visibility = View.GONE
 
         pageParam.findViewById<View>(R.id.btnSaveParam).setOnClickListener { saveParam() }
     }
@@ -329,48 +337,29 @@ class DrawerController(
         handler.postDelayed(task, 1400)
     }
 
-    /** OTA 升级模拟（对应 HTML runOta：下载进度 → 校验写入 → 版本号 +1） */
-    private fun runOta(det: Boolean) {
-        if (det && otaDetBusy) return
-        if (!det && otaMainBusy) return
-        if (det) otaDetBusy = true else otaMainBusy = true
-        val name = if (det) "检测模块" else "主控模块"
+    /** 点击升级按钮：交由宿主选择本地固件文件并执行真实 OTA */
+    private fun requestOta(det: Boolean) {
+        if (otaBusy) {
+            callback.showToast("已有固件升级进行中")
+            return
+        }
+        callback.onOtaRequest(det)
+    }
+
+    /**
+     * 刷新固件升级状态（宿主按协议执行真实 OTA 后回写）。
+     * @param det true 检测模块（0x01 经主控板转发），false 主控模块（0x00）
+     * @param text 按钮文案
+     * @param percent 进度 0~100
+     * @param busy true 表示升级进行中，期间禁止再次点击
+     */
+    fun setOtaProgress(det: Boolean, text: String, percent: Int, busy: Boolean) {
+        otaBusy = busy
         val btn = pageParam.findViewById<TextView>(if (det) R.id.btnOtaDet else R.id.btnOtaMain)
         val prog = pageParam.findViewById<ProgressBar>(if (det) R.id.progDet else R.id.progMain)
-        btn.text = "正在下载固件包…"
-        prog.visibility = View.VISIBLE
-        prog.progress = 0
-        var pct = 0f
-        val tick = object : Runnable {
-            override fun run() {
-                pct += (Random.nextDouble() * 14 + 6).toFloat()
-                if (pct >= 100f) {
-                    prog.progress = 100
-                    btn.text = "校验并写入中…"
-                    val finish = Runnable {
-                        val fw = if (det) detFw else mainFw
-                        fw[2] += 1
-                        val v = "V${fw.joinToString(".")}"
-                        btn.text = "$name 升级（OTA）$v"
-                        prog.visibility = View.GONE
-                        prog.progress = 0
-                        if (det) otaDetBusy = false else otaMainBusy = false
-                        val sysFw = pageSys.findViewById<TextView>(if (det) R.id.sysDetFw else R.id.sysMainFw)
-                        sysFw.text = if (det) v else "$v（${ReportDialogFragment.formatNow().substringBefore(' ')}）"
-                        callback.onOtaFinished(name, v)
-                        callback.showToast("$name 固件已升级至 $v，设备将自动重启生效")
-                    }
-                    otaTasks.add(finish)
-                    handler.postDelayed(finish, 900)
-                    return
-                }
-                prog.progress = pct.toInt()
-                btn.text = "正在下载固件包… ${pct.toInt()}%"
-                handler.postDelayed(this, 260)
-            }
-        }
-        otaTasks.add(tick)
-        handler.postDelayed(tick, 260)
+        btn.text = if (text.isEmpty()) otaDefaultText[det].orEmpty() else text
+        prog.visibility = if (busy) View.VISIBLE else View.GONE
+        prog.progress = percent.coerceIn(0, 100)
     }
 
     /* ==================== 系统信息页 ==================== */

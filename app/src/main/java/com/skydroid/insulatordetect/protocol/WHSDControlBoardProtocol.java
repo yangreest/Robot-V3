@@ -110,6 +110,10 @@ public class WHSDControlBoardProtocol {
 
     /** OTA 单包数据长度 */
     public static final int OTA_PACK_LEN = 128;
+    /** 0x0A 升级目标：升级主控板（原行为，兼容旧上位机） */
+    public static final int OTA_TARGET_MAIN = 0x00;
+    /** 0x0A 升级目标：经主控板转发升级检测模块（文档 3.11） */
+    public static final int OTA_TARGET_DETECT = 0x01;
     /** 心跳默认间隔（协议规定模块 200ms 发一次心跳） */
     public static final int HEART_BEAT_INTERVAL_MS = 200;
 
@@ -401,9 +405,17 @@ public class WHSDControlBoardProtocol {
         return buildFrame(CMD_FACTORY_MODE, (byte) (enter ? 0x01 : 0x00));
     }
 
-    /** 0x0A 进入 OTA 升级模式 */
+    /** 0x0A 进入 OTA 升级模式：升级主控板（兼容旧上位机的原行为） */
     public static byte[] enterOtaMode() {
-        return buildFrame(CMD_OTA_ENTER, (byte) 0x00);
+        return enterOtaMode(OTA_TARGET_MAIN);
+    }
+
+    /**
+     * 0x0A 进入 OTA 升级模式。
+     * @param target 升级目标，见 OTA_TARGET_*：0x00 升级主控板；0x01 经主控板转发升级检测模块
+     */
+    public static byte[] enterOtaMode(int target) {
+        return buildFrame(CMD_OTA_ENTER, (byte) target);
     }
 
     /**

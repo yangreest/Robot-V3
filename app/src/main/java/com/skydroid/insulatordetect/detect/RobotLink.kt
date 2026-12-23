@@ -48,6 +48,15 @@ class RobotLink {
 
         /** 0x08 继电器状态反馈 */
         fun onRelayState(on: Boolean) {}
+
+        /** 0x0A 进入 OTA 应答：0失败 1成功(继续心跳) 2成功(暂停心跳) */
+        fun onOtaEnterAck(result: Int) {}
+
+        /** 0x0B OTA 单包应答：result 0失败 1成功，packIndex 为模块确认的包序号(1-based) */
+        fun onOtaPackAck(result: Int, packIndex: Long) {}
+
+        /** 0x0C 退出 OTA 应答：0升级失败 1升级成功 */
+        fun onOtaExitAck(result: Int) {}
     }
 
     var listener: Listener? = null
@@ -97,6 +106,18 @@ class RobotLink {
 
             override fun onRelayState(on: Boolean) {
                 this@RobotLink.listener?.onRelayState(on)
+            }
+
+            override fun onOtaEnterAck(result: Int) {
+                this@RobotLink.listener?.onOtaEnterAck(result)
+            }
+
+            override fun onOtaPackAck(result: Int, packIndex: Long) {
+                this@RobotLink.listener?.onOtaPackAck(result, packIndex)
+            }
+
+            override fun onOtaExitAck(result: Int) {
+                this@RobotLink.listener?.onOtaExitAck(result)
             }
         })
     }
@@ -213,6 +234,14 @@ class RobotLink {
         pipeline?.let { PipelineManager.disconnectPipeline(it) }
         pipeline = null
         listener = null
+    }
+
+    /**
+     * 恢复心跳应答：模块进入 OTA 应答 0x02 时协议层会自动暂停心跳，
+     * 升级结束（含失败/中止）后必须调用本方法，否则模块收不到心跳应答。
+     */
+    fun resumeHeartbeat() {
+        protocol.setPauseHeartBeat(false)
     }
 
     companion object {
