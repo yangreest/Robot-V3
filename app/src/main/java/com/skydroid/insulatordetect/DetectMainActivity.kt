@@ -296,6 +296,34 @@ class DetectMainActivity : AppCompatActivity(),
     private val mediaExecutor = Executors.newSingleThreadExecutor()
     private var pendingStorageAction = 0
 
+    /* ==================== 参数配置持久化 ==================== */
+    /** 待重试保存的配置（Android 9 及以下写权限授权后重试） */
+    private var pendingConfigSave: DetectConfig? = null
+    /** 本次运行是否已保存过配置（保存后不再用外部文件覆盖用户修改） */
+    private var configSavedInRun = false
+
+    /**
+     * 参数配置存储权限：授权后重试挂起的保存，或按外部公共目录重新加载配置
+     * （卸载重装后参数仍保留在 Documents/InsulatorRobot/config.json）。
+     */
+    private val configPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val pending = pendingConfigSave
+        pendingConfigSave = null
+        if (!granted) {
+            showToast("未授予存储权限，参数仅保存在应用内，卸载重装后将丢失")
+            return@registerForActivityResult
+        }
+        if (pending != null) {
+            if (!configStore.save(pending)) {
+                showToast("参数未能写入外部存储，卸载重装后将丢失")
+            }
+        } else {
+            reloadConfigFromExternal()
+        }
+    }
+
     /* ==================== 报告导出 ==================== */
     /** 最近一次心跳上报的主控固件版本，写入报告「检测设备」栏 */
     private var firmwareText: String? = null
@@ -481,6 +509,8 @@ class DetectMainActivity : AppCompatActivity(),
 
         configStore = ConfigStore(this)
         config = configStore.load()
+        // 旧版本参数只在应用内：先迁移到外部公共目录，避免下次卸载时丢失
+        configStore.migrateIfNeeded()
         // 行走速度按配置序号配速（下拉框序号即协议 0x05 Byte3 速度值）
         motorSpeed = config.motor
         engine = DetectionEngine(config)
@@ -517,6 +547,8 @@ class DetectMainActivity : AppCompatActivity(),
         // 时钟水印
         handler.post(clockTicker)
         applyImmersiveMode()
+        // 参数存放在外部公共目录：读取卸载前留下的配置需要存储权限
+        ensureConfigStoragePermission()
     }
 
     override fun onResume() {
@@ -1297,7 +1329,7 @@ class DetectMainActivity : AppCompatActivity(),
 
     override fun onConfigSaved(cfg: DetectConfig, resetPieces: Boolean) {
         config = cfg
-        configStore.save(cfg)
+        persistConfig(cfg)
         // 下拉框改档后立即生效：后续行走指令按新序号配速，拨轮继续在其上微调
         motorSpeed = cfg.motor
         // 行走参数可能已改：重置下发标志，下次自动行走首次运动时重发 0x18
@@ -1310,13 +1342,62 @@ class DetectMainActivity : AppCompatActivity(),
 
     override fun onCamSourceChanged(url: String) {
         config.camUrl = url
-        configStore.save(config)
+        persistConfig(config)
         rebuildRtsp(url)
     }
 
     override fun onRobotIpChanged(ip: String) {
         config.rbtIp = ip
-        configStore.save(config)
+        persistConfig(config)
+    }
+
+    /**
+     * 保存参数到外部公共目录（与安装目录解耦，卸载重装后仍保留）。
+     * 外部写入失败时提示；Android 9 及以下缺写权限时先申请再重试。
+     */
+    private fun persistConfig(cfg: DetectConfig) {
+        configSavedInRun = true
+        if (configStore.save(cfg)) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingConfigSave = cfg
+            configPermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            return
+        }
+        showToast("参数未能写入外部存储，卸载重装后将丢失")
+    }
+
+    /**
+     * 启动时申请参数配置所需存储权限：
+     * Android 9 及以下读写公共目录需写权限（隐含读权限），Android 10 及以上读取卸载前留下的配置需读权限。
+     */
+    private fun ensureConfigStoragePermission() {
+        val permission = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            Manifest.permission.WRITE_EXTERNAL_STORAGE
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) {
+            return
+        }
+        configPermissionLauncher.launch(permission)
+    }
+
+    /** 授权后按外部公共目录重新加载参数（卸载重装场景恢复配置）；用户已手动保存过则不覆盖 */
+    private fun reloadConfigFromExternal() {
+        if (configSavedInRun) return
+        val loaded = configStore.load()
+        if (loaded == config) return
+        config = loaded
+        motorSpeed = config.motor
+        autoWalkConfigured = false
+        // 重建片列表并刷新界面（onPiecesReset 会同步双联布局）
+        engine.updateConfig(config)
+        updateTopInfo()
+        updateModeButton()
+        showToast("已从外部存储恢复检测参数")
     }
 
     override fun showToast(msg: String) {
@@ -1458,7 +1539,7 @@ class DetectMainActivity : AppCompatActivity(),
     private fun applyDetectionMode(manual: Boolean, fromRc: Boolean) {
         if (engine.running) engine.stopRun(false)
         config.mode = if (manual) DetectConfig.MODE_MANUAL else DetectConfig.MODE_AUTO
-        configStore.save(config)
+        persistConfig(config)
         lastRcManualMode = manual
         updateModeButton()
         // 切换模式先停止横移；自动行走仅在点击“开始检测”后由引擎逐片驱动
