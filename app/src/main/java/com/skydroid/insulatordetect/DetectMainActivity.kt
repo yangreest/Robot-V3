@@ -1268,9 +1268,9 @@ class DetectMainActivity : AppCompatActivity(),
         otaSession?.onPackAck(result, packIndex)
     }
 
-    /** 0x0C 退出 OTA 应答：0升级失败 1升级成功 */
+    /** 0x0C 退出 OTA 应答：仅记录日志，不判定升级结果（固件传输完成即结束） */
     override fun onOtaExitAck(result: Int) {
-        otaSession?.onExitAck(result)
+        Log.d(TAG, "OTA 退出应答 result=$result（不判定升级结果，以设备重启后实际版本为准）")
     }
 
     // =========================================================================
@@ -1334,7 +1334,7 @@ class DetectMainActivity : AppCompatActivity(),
 
     /**
      * 按协议执行真实 OTA：检测模块走 0x01（经主控板转发升级检测模块），主控板走 0x00。
-     * 固件按 128B 分包逐包下发，全部确认后发 0x0C 并等待升级结果。
+     * 固件按 128B 分包逐包下发，全部确认后发 0x0C 即结束，不等待也不判定升级结果。
      */
     private fun startOta(firmware: ByteArray, det: Boolean) {
         val name = if (det) "检测模块" else "主控模块"
@@ -1352,16 +1352,14 @@ class DetectMainActivity : AppCompatActivity(),
                 runOnUiThread {
                     // 模块应答 0x02 时协议层会暂停心跳应答，升级结束（含失败/中止）后必须恢复
                     robotLink.resumeHeartbeat()
-                    drawerController.setOtaProgress(
-                        det,
-                        "$name 升级${if (success) "成功" else "失败"}",
-                        if (success) 100 else 0,
-                        false
-                    )
-                    showToast(
-                        if (success) "$name 固件升级成功，设备将自动重启生效"
-                        else "$name 固件升级失败：$message"
-                    )
+                    if (success) {
+                        // 固件已完整传输并发出 0x0C：不判定升级结果，界面直接恢复升级前状态
+                        drawerController.setOtaProgress(det, "", 0, false)
+                        Log.i(TAG, "$name 固件传输完成：$message")
+                    } else {
+                        drawerController.setOtaProgress(det, "$name 传输失败", 0, false)
+                        showToast("$name 固件传输失败：$message")
+                    }
                 }
             }
         })

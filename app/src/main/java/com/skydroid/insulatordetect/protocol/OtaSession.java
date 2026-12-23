@@ -10,7 +10,8 @@ import java.util.concurrent.TimeUnit;
  * OTA 升级会话：按《控制模块协议》3.11~3.13 执行真实升级。
  *
  * <p>流程：0x0A 进入升级模式（可指定升级主控板或经主控板转发升级检测模块）→ 收到成功应答后
- * 用 0x0B 逐包下发固件（128B/包，末包补 0）→ 全部包确认后发 0x0C 退出升级模式并等待升级结果。
+ * 用 0x0B 逐包下发固件（128B/包，末包补 0）→ 全部包确认后发 0x0C 退出升级模式即结束。
+ * 升级是否成功由设备重启后的实际版本确认，本会话不等待也不判定 0x0C 的升级结果。
  *
  * <p>重试策略与 C++ 参考实现 Protocol/WHSDControlBoradProtocol.cpp 保持一致：
  * 进入阶段 1s 未应答重发；数据包 500ms 未收到 ACK 重发同一包；连续失败达到 {@link #MAX_RETRY}
@@ -27,16 +28,12 @@ public class OtaSession {
     public static final int STATE_ENTERING = 1;
     /** 0x0B 逐包下发中 */
     public static final int STATE_SENDING = 2;
-    /** 已发 0x0C，等待升级结果应答 */
-    public static final int STATE_EXITING = 3;
 
     /** 进入阶段重发间隔（与 C++ 参考实现 Sleep(1000) 一致） */
     public static final long ENTER_RETRY_MS = 1000L;
     /** 单包 ACK 超时，超时重发同一包 */
     public static final long PACK_ACK_TIMEOUT_MS = 500L;
-    /** 退出阶段等待升级结果超时 */
-    public static final long EXIT_ACK_TIMEOUT_MS = 5000L;
-    /** 连续失败上限：达到后判定升级失败并退出 OTA */
+    /** 连续失败上限：达到后判定传输失败并退出 OTA */
     public static final int MAX_RETRY = 6;
 
     /** 进度与结束回调 */
@@ -50,7 +47,7 @@ public class OtaSession {
          */
         void onProgress(int state, int sentPacks, int totalPacks, String message);
 
-        /** 升级结束（成功、失败或被中止），此后会话不再回调 */
+        /** 结束回调；success 仅表示固件是否完整传输并已发出 0x0C，不代表设备升级成功 */
         void onFinished(boolean success, String message);
     }
 
@@ -152,24 +149,11 @@ public class OtaSession {
         errors = 0;
         index++;
         if (index >= chunks.length) {
-            state = STATE_EXITING;
+            // 全部包已确认：发 0x0C 退出升级模式后直接结束，不等待也不判定升级结果
             send(WHSDControlBoardProtocol.exitOtaMode());
-            notifyProgress("全部 " + chunks.length + " 包发送完成，等待升级结果…");
-            scheduleTimeout(EXIT_ACK_TIMEOUT_MS, STATE_EXITING);
+            finish(true, "固件传输完成，共 " + chunks.length + " 包");
         } else {
             sendPack();
-        }
-    }
-
-    /** 0x0C 退出升级模式应答：0 升级失败；1 升级成功 */
-    public synchronized void onExitAck(int result) {
-        if (state != STATE_EXITING) {
-            return;
-        }
-        if (result == 1) {
-            finish(true, "升级成功");
-        } else {
-            finish(false, "模块回报升级失败");
         }
     }
 
@@ -248,8 +232,6 @@ public class OtaSession {
             } else {
                 sendPack();
             }
-        } else if (expectedState == STATE_EXITING) {
-            finish(false, "固件已发送完成，但未收到升级结果");
         }
     }
 
