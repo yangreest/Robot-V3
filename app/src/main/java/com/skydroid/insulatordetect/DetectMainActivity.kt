@@ -48,6 +48,8 @@ import com.skydroid.insulatordetect.protocol.DeviceHeartBeat
 import com.skydroid.insulatordetect.protocol.OtaSession
 import com.skydroid.insulatordetect.protocol.WHSDControlBoardProtocol
 import com.skydroid.insulatordetect.rc.RCInputMonitor
+import com.skydroid.insulatordetect.report.ReportData
+import com.skydroid.insulatordetect.report.ReportExporter
 import com.skydroid.insulatordetect.ui.BatteryView
 import com.skydroid.insulatordetect.ui.CurveView
 import com.skydroid.insulatordetect.ui.DrawerController
@@ -97,6 +99,7 @@ class DetectMainActivity : AppCompatActivity(),
         private const val MEDIA_DIRECTORY = "InsulatorRobot"
         private const val ACTION_CAPTURE = 1
         private const val ACTION_RECORD = 2
+        private const val ACTION_REPORT = 3
 
         // 模拟测量：冲击触发到出结果的延迟 ms
         private const val SIM_RESULT_DELAY_MS = 600L
@@ -292,6 +295,13 @@ class DetectMainActivity : AppCompatActivity(),
     private var recordingFile: File? = null
     private val mediaExecutor = Executors.newSingleThreadExecutor()
     private var pendingStorageAction = 0
+
+    /* ==================== 报告导出 ==================== */
+    /** 最近一次心跳上报的主控固件版本，写入报告「检测设备」栏 */
+    private var firmwareText: String? = null
+    /** 等待存储权限授权后要执行的导出格式（Android 9 及以下需先授权） */
+    private var pendingReportFormat: ReportExporter.Format? = null
+
     private val storagePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -301,9 +311,13 @@ class DetectMainActivity : AppCompatActivity(),
             when (action) {
                 ACTION_CAPTURE -> captureRtspFrame()
                 ACTION_RECORD -> startRtspRecording()
+                ACTION_REPORT -> pendingReportFormat?.let { runReportExport(it) }
             }
         } else {
-            showToast("未授予存储权限，媒体文件未保存")
+            showToast(
+                if (action == ACTION_REPORT) "未授予存储权限，报告未保存"
+                else "未授予存储权限，媒体文件未保存"
+            )
         }
     }
 
@@ -1178,6 +1192,8 @@ class DetectMainActivity : AppCompatActivity(),
             robotLink.updateRobotBattery(hb.battery)
             batRobot.percent = hb.battery
             tvBatRobot.text = "${hb.battery}%"
+            // 固件版本缓存一份供报告导出使用
+            firmwareText = hb.firmwareText()
             // 固件版本 + 链路详情（电源/射线机状态）回填系统信息页
             val power = if (hb.mainPower == 1) "开" else "关"
             val xray = when (hb.xRayStatus) {
@@ -1396,7 +1412,34 @@ class DetectMainActivity : AppCompatActivity(),
     override fun reportBadCount(): Int = engine.badList.size
     override fun reportBadList(): List<BadRecord> = engine.badList.toList()
     override fun reportConfig(): DetectConfig = config
-    override fun onReportToast(msg: String) { showToast(msg) }
+
+    override fun onExportReport(format: ReportExporter.Format) {
+        pendingReportFormat = format
+        ensureStoragePermission(ACTION_REPORT) { runReportExport(format) }
+    }
+
+    /**
+     * 在主线程一次性取样报告数据，后台线程生成并保存文件。
+     * 取样与生成分离，保证生成期间检测状态变化不影响报告内容。
+     */
+    private fun runReportExport(format: ReportExporter.Format) {
+        pendingReportFormat = null
+        val data = ReportData.snapshot(config, engine.pieces, engine.badList, firmwareText)
+        setReportExporting(true, "正在生成 ${format.label} 报告…")
+        mediaExecutor.execute {
+            val result = ReportExporter.export(applicationContext, data, format)
+            runOnUiThread {
+                setReportExporting(false, null)
+                showToast(result.message)
+            }
+        }
+    }
+
+    /** 回写报告弹窗的导出状态（弹窗已关闭时静默忽略） */
+    private fun setReportExporting(busy: Boolean, message: String?) {
+        (supportFragmentManager.findFragmentByTag(ReportDialogFragment.TAG) as? ReportDialogFragment)
+            ?.setExporting(busy, message)
+    }
 
     // =========================================================================
     //  控制按钮动作

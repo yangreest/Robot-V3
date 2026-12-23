@@ -308,5 +308,18 @@
                 android:textSize="13sp"
                 android:textStyle="bold" />
         </LinearLayout>
+
+        <!-- 导出进度提示（导出中由宿主回写） -->
+        <TextView
+            android:id="@+id/tvExpStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="center"
+            android:singleLine="true"
+            android:textColor="@color/dt_txt2"
+            android:textSize="11sp"
+            android:visibility="gone"
+            tools:text="正在生成 Word 报告…" />
     </LinearLayout>
 </ScrollView>

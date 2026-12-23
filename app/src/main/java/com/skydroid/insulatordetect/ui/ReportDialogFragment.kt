@@ -10,13 +10,14 @@ import androidx.appcompat.app.AppCompatDialogFragment
 import com.skydroid.insulatordetect.R
 import com.skydroid.insulatordetect.detect.BadRecord
 import com.skydroid.insulatordetect.detect.DetectConfig
+import com.skydroid.insulatordetect.report.ReportExporter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
  * 检测报告弹窗（对应 HTML openReport/#rptMask）：
- * 统计格 + 异常片明细 + 导出占位按钮
+ * 统计格 + 异常片明细 + Word/PDF 导出
  */
 class ReportDialogFragment : AppCompatDialogFragment() {
 
@@ -28,8 +29,13 @@ class ReportDialogFragment : AppCompatDialogFragment() {
         fun reportBadCount(): Int
         fun reportBadList(): List<BadRecord>
         fun reportConfig(): DetectConfig
-        fun onReportToast(msg: String)
+
+        /** 导出报告：宿主负责取样、生成并保存，完成后调用 [setExporting] 复位 */
+        fun onExportReport(format: ReportExporter.Format)
     }
+
+    /** 导出进行中标志：防止重复点击触发并发生成 */
+    private var exporting = false
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         return Dialog(requireContext(), R.style.Theme_DetectDialog)
@@ -82,13 +88,38 @@ class ReportDialogFragment : AppCompatDialogFragment() {
             }
         }
 
-        view.findViewById<View>(R.id.btnExpWord).setOnClickListener {
-            provider.onReportToast("已生成 Word 报告并保存至本地（符合定制模板）")
-        }
-        view.findViewById<View>(R.id.btnExpPdf).setOnClickListener {
-            provider.onReportToast("已生成 PDF 报告并保存至本地（符合定制模板）")
-        }
+        val btnWord = view.findViewById<View>(R.id.btnExpWord)
+        val btnPdf = view.findViewById<View>(R.id.btnExpPdf)
+        btnWord.setOnClickListener { requestExport(provider, ReportExporter.Format.DOCX) }
+        btnPdf.setOnClickListener { requestExport(provider, ReportExporter.Format.PDF) }
         view.findViewById<View>(R.id.btnCloseRpt).setOnClickListener { dismiss() }
+    }
+
+    /** 触发导出：导出中直接忽略重复点击，结果由宿主通过 [setExporting] 回写 */
+    private fun requestExport(provider: Provider, format: ReportExporter.Format) {
+        if (exporting) return
+        provider.onExportReport(format)
+    }
+
+    /**
+     * 导出状态回写（宿主在开始/结束导出时调用）：
+     * busy 时禁用两个导出按钮，message 非空时在按钮下方显示进度文案。
+     */
+    fun setExporting(busy: Boolean, message: String?) {
+        exporting = busy
+        val root = view ?: return
+        root.findViewById<View>(R.id.btnExpWord)?.apply {
+            isEnabled = !busy
+            alpha = if (busy) 0.45f else 1f
+        }
+        root.findViewById<View>(R.id.btnExpPdf)?.apply {
+            isEnabled = !busy
+            alpha = if (busy) 0.45f else 1f
+        }
+        root.findViewById<TextView>(R.id.tvExpStatus)?.apply {
+            text = message.orEmpty()
+            visibility = if (message.isNullOrEmpty()) View.GONE else View.VISIBLE
+        }
     }
 
     override fun onStart() {
