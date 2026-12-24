@@ -8,6 +8,9 @@
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
 
+    <!-- 桌面图标（自适应图标）背景色：纯白，衬托立尔达绿色图形标 -->
+    <color name="ic_launcher_bg">#FFFFFFFF</color>
+
     <!-- 低值零值智能研判平台 UI 配色（对应 HTML :root 变量） -->
     <color name="dt_green">#3DDC84</color>
     <color name="dt_red">#FF3B30</color>
